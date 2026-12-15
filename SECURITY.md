@@ -17,7 +17,17 @@ Winfall can move your mouse and type on your keyboard. Treat it accordingly.
   (`--provider ollama:<model>`) if nothing should leave your machine. Do not
   run planner tasks while banking, trading or password managers are visible.
 - **No telemetry.** Run logs (`runs/*.jsonl`) stay on your machine and contain
-  commands and timings, not screenshots or keys.
+  commands and timings, not screenshots or keys. Nothing is phoned home.
+- **Servers need tokens.** MCP HTTP (`WINFALL_MCP_TOKEN`) and the brain
+  server (`WINFALL_BRAIN_TOKEN`) refuse to start without a bearer token,
+  bind localhost by default, and refuse the reserved 8766/8877 ports.
+  The same safety gate applies remotely: no orders, no credential
+  typing, no broker screenshots, confirm-required actions refused.
+- **Settings cannot weaken hard rules.** Turning off the risky-action
+  prompt never enables credential typing or trade placement; drive mode
+  needs its own Settings toggle (off by default) plus mode selection.
+- **Takeover stops drive mode.** Grabbing the mouse or pressing a key
+  during drive mode stops Winfall; Esc twice and the orb stop too.
 
 Found a vulnerability? Please open a private security advisory on GitHub
 instead of a public issue.

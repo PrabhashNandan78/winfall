@@ -7,14 +7,17 @@ Skydive: say or type what you want, it looks at your screen, plans one
 command per line, passes every command through a safety gate, and acts — or,
 by default, only shows you what it *would* do. Unlike Skydive, Winfall is
 free and open source (MIT), runs on Windows, and works with any model:
-OpenAI, Anthropic-style OpenRouter models, Gemini, NVIDIA, or a local Ollama
-model that keeps your screen on your own machine.
+OpenAI, Anthropic, Gemini, OpenRouter, NVIDIA, or a local Ollama /
+LM Studio / vLLM model that keeps your screen on your own machine.
 
-> **Status: alpha (v0.3.0).** 123 unit tests pass; v0.2.0 was verified on
-> Windows 11 (dry-run/instant/trading), and v0.3.0 adds the MCP server,
-> background mode and push-to-talk — those still need their first verified
-> run on a real Windows machine and with real MCP clients. Expect rough
-> edges; dry-run first, always.
+> **Status: alpha (v0.4.0).** 152 unit tests pass. Background mode,
+> companion and guide overlay were verified live on Windows 11;
+> v0.4.0 completes the Freefall/Skydive feature set (tray app + Settings,
+> Live preview, private capture, MCP HTTP, brain server, takeover stop,
+> annotations) — tray icon, realtime Live sessions and MCP-client
+> interop still need verified runs on real hardware. Expect rough
+> edges; dry-run first, always. Full checklist:
+> [docs/PARITY.md](docs/PARITY.md).
 
 ## Winfall vs Skydive vs Freefall
 
@@ -22,13 +25,18 @@ model that keeps your screen on your own machine.
 |---|---|---|---|
 | Platform | **Windows** | macOS | macOS |
 | Open source | Yes, MIT | No | Yes, MIT |
-| Models | Any: OpenAI, OpenRouter, Gemini, NVIDIA, local Ollama | OpenAI | Any |
+| Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, NVIDIA, Ollama/LM Studio/vLLM local | OpenAI | Any |
 | Price | Free (you pay your model usage, or $0 local) | Paid plan | Free (model usage) |
 | Modes | Dry-run, Guide, Background, Drive | — | Dry-run, Background, Drive, Guide |
 | Instant no-model commands | Yes | — | Yes |
 | Trading profile | Yes (stack control, risk settings, guide-only broker safety) | No | No |
-| Background mode / MCP server | Yes | — | Yes |
-| Live mode (always-on voice+screen) | Roadmap | — | Preview |
+| Background mode / MCP server | Yes (stdio + HTTP) | — | Yes |
+| Tray app + Settings, floating orb | Yes | Orb | Menu-bar + companion |
+| Live mode (always-on voice+screen) | Preview | Yes | Preview |
+| Private one-app capture | Yes | — | Yes |
+| Takeover stop (grab mouse/keys) | Yes | Yes | — |
+| Annotations (circle/arrow/note) | Yes | Yes | Guide marker |
+| Brain server (remote/headless) | Yes | — | Yes |
 
 Winfall is not affiliated with OpenAI or Freefall. "Skydive" is used here
 only to describe the category of product Winfall is an alternative to.
@@ -63,7 +71,29 @@ only to describe the category of product Winfall is an alternative to.
   refused over MCP (no human confirm channel).
 - **Push-to-talk + companion.** `winfall talk`: hold Ctrl+Space, speak,
   release to run; a small on-screen pill shows idle / listening /
-  thinking / working / done.
+  thinking / working / done. Partial transcripts start planning while
+  you are still speaking.
+- **Tray app + Settings.** `winfall app`: floating orb (click to
+  talk/stop), tray icon with the `[app]` extra, Settings window —
+  background mode by default, drive behind a separate toggle that is
+  off by default, planner/decider `vendor:model`, cursor speed,
+  overlay colours, text-or-spoken replies, private target app.
+- **Live mode (preview).** `winfall live`: realtime voice + screen
+  session (OpenAI Realtime / Gemini Live); change-gated frames at
+  ~1 fps while you talk, fewer idle; speaking interrupts pending
+  actions (barge-in); every action still passes the safety gate.
+  Dry-run by default.
+- **Private mode.** `--private-target "Notepad"` captures only that
+  window — nothing else on the desktop reaches the model.
+- **Takeover stop.** In drive mode, grabbing the mouse or pressing a
+  key stops Winfall immediately. Esc twice and the orb stop button
+  also work.
+- **Annotations.** `circle X Y R`, `arrow X1 Y1 X2 Y2`, `box …`,
+  `note X Y "text"` draw on screen in your chosen colour;
+  `--text-replies` shows reply bubbles instead of speaking.
+- **MCP HTTP + brain server.** `winfall mcp --http 127.0.0.1:8770`
+  (bearer token required) and `winfall brain` (WebSocket remote /
+  headless control, token required, localhost by default).
 - **Trading profile.** Nandan-style stack control merged in: "start
   everything", connection report, morning brief, risk settings with hard
   ceilings and confirm-before-apply, journal/paper score — all instant, no
@@ -81,13 +111,14 @@ git clone https://github.com/PrabhashNandan78/winfall
 cd winfall
 python -m venv .venv
 .venv\Scripts\activate
-pip install -e ".[capture,voice,background]"
+pip install -e ".[capture,voice,background,app]"
 ```
 
 The core has zero required dependencies; `[capture]` adds Pillow for
 screenshots, `[voice]` adds SpeechRecognition (microphone input also needs
-PyAudio: `pip install PyAudio`), and `[background]` adds uiautomation for
-background mode.
+PyAudio: `pip install PyAudio`), `[background]` adds uiautomation for
+background mode, and `[app]` adds the pystray tray icon. pipx/uv and
+single-file exe routes: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Quickstart
 
@@ -160,7 +191,8 @@ drag X1 Y1 X2 Y2                scroll X Y DX DY  (DY negative = down)
 type "text"                     press KEY[+KEY]   wait MS
 open "app name"                 say "short reply" point X Y "label"
 press #N                        focus #N          type #N "text"
-done "summary"
+circle X Y R                    arrow X1 Y1 X2 Y2 box X1 Y1 X2 Y2
+note X Y "text"                 done "summary"
 ```
 
 ## Use it from other agents (MCP)
@@ -195,6 +227,16 @@ Cursor (`.cursor/mcp.json`):
 Add `"--allow-drive"` to `args` only when you want the other agent to really
 act; add `"--profile", "trading"` for the trading profile.
 
+HTTP transport (same tools and gate, bearer token required):
+
+```powershell
+$env:WINFALL_MCP_TOKEN=<redacted>
+winfall mcp --http 127.0.0.1:8770
+```
+
+Remote/headless control: `winfall brain` (WebSocket, `WINFALL_BRAIN_TOKEN`
+required, localhost by default).
+
 ## Privacy
 
 While a planner task runs, a downscaled screenshot and your task text are sent
@@ -206,10 +248,9 @@ managers are on screen. See [SECURITY.md](SECURITY.md).
 
 ## Roadmap
 
-- Live mode: always-on voice + screen session with a realtime model
-- Private mode: capture only one app's window, mask everything else
-- Packaged Windows installer (no Python needed)
-- Signed releases and published latency benchmarks
+- Signed releases (the PyInstaller exe is unsigned today)
+- Verified Live/tray/MCP-client runs on more Windows hardware
+- Published latency benchmarks
 
 Architecture notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
