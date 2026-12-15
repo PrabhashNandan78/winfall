@@ -31,7 +31,8 @@ class Agent:
                  capture_fn=None, max_turns: int = 10, log_dir="runs",
                  voice_enabled: bool = False, speak_fn=None, point_fn=None,
                  print_fn=print, trading_assistant=None,
-                 trading_confirm=None) -> None:
+                 trading_confirm=None, element_table_fn=None,
+                 on_state=None) -> None:
         from .executor_windows import DryRunExecutor
 
         self.provider = provider
@@ -46,13 +47,37 @@ class Agent:
         self.print = print_fn
         self.trading_assistant = trading_assistant
         self.trading_confirm = trading_confirm
+        # Background mode: callable returning the #N element table text.
+        self.element_table_fn = element_table_fn
+        # Companion hook: on_state(state, label) — thinking/working/done/…
+        self.on_state = on_state
         self.instant = InstantMatcher()
         self._stop = threading.Event()
         self._change_gate = ChangeGate()
 
+    def _state(self, state: str, label: str = "") -> None:
+        if self.on_state is not None:
+            try:
+                self.on_state(state, label)
+            except Exception:
+                pass  # companion is cosmetic; never break a run
+
+    def _elements_text(self) -> str | None:
+        fn = self.element_table_fn
+        if fn is None and hasattr(self.executor, "element_table"):
+            fn = self.executor.element_table
+        if fn is None:
+            return None
+        try:
+            return fn() or None
+        except Exception as exc:
+            self.print(f"  (element table unavailable: {exc})")
+            return None
+
     # -- stop handling --
     def stop(self) -> None:
         self._stop.set()
+        self._state("paused", "stopped")
 
     def _watch_escape_twice(self) -> None:
         """Windows only: Esc twice within a second stops the run."""
@@ -115,7 +140,9 @@ class Agent:
         elif command.verb == "done":
             result.summary = command.text or ""
             self.print(f"  done: {result.summary}")
+            self._state("done", result.summary)
         else:
+            self._state("working", str(command))
             note = self.executor.execute(command)
             self.print(f"  {note}")
         result.executed.append(command)
@@ -200,7 +227,16 @@ class Agent:
                         self.print("  (screen unchanged; frame not resent)")
                 stream_started = time.perf_counter()
                 finished = False
-                for line in self.provider.stream_commands(task, frame_b64, history):
+                self._state("thinking", task)
+                elements_text = self._elements_text()
+                try:
+                    stream = self.provider.stream_commands(
+                        task, frame_b64, history,
+                        elements_text=elements_text)
+                except TypeError:  # older/custom provider signature
+                    stream = self.provider.stream_commands(
+                        task, frame_b64, history)
+                for line in stream:
                     if self._stop.is_set():
                         result.summary = "stopped by user (Esc twice)"
                         finished = True
