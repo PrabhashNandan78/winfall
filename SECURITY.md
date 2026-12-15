@@ -2,16 +2,20 @@
 
 Winfall can move your mouse and type on your keyboard. Treat it accordingly.
 
-- **Dry-run is the default.** Real input requires `--mode drive --live` plus
-  typing `DRIVE` to confirm, every run.
+- **Dry-run is the default.** In the app, real input requires the
+  Settings drive toggle (off by default) plus Drive mode; on the CLI,
+  `--mode drive --live` plus typing `DRIVE`, every run.
 - **Risky actions ask first.** Sending, deleting, paying, transferring or
   submitting requires an explicit yes at the prompt. Denied means skipped.
 - **Credentials are never typed.** Commands that would type a password, OTP or
   similar secret are refused outright, even with confirmation.
 - **Esc twice stops everything** in drive mode; Ctrl+C works everywhere.
-- **Keys stay in your environment.** API keys are read from environment
-  variables at call time, never written to disk or logs. `winfall doctor`
-  prints key *names* and whether they are set — never values.
+- **Keys stay out of settings and logs.** Resolution order: real
+  environment, then the app `.env` (`%APPDATA%\Winfall\.env`, written
+  only by the Settings masked key field), then a user-chosen env file.
+  Keys are never stored in `settings.toml` and never logged;
+  `winfall doctor` reports provider, model and key *source* — never
+  values.
 - **Your screen goes to the model you pick.** While a planner task runs, a
   downscaled screenshot is sent to that provider. Use a local model
   (`--provider ollama:<model>`) if nothing should leave your machine. Do not

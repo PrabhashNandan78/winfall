@@ -10,14 +10,37 @@ free and open source (MIT), runs on Windows, and works with any model:
 OpenAI, Anthropic, Gemini, OpenRouter, NVIDIA, or a local Ollama /
 LM Studio / vLLM model that keeps your screen on your own machine.
 
-> **Status: alpha (v0.4.0).** 152 unit tests pass. Background mode,
-> companion and guide overlay were verified live on Windows 11;
-> v0.4.0 completes the Freefall/Skydive feature set (tray app + Settings,
-> Live preview, private capture, MCP HTTP, brain server, takeover stop,
-> annotations) — tray icon, realtime Live sessions and MCP-client
-> interop still need verified runs on real hardware. Expect rough
-> edges; dry-run first, always. Full checklist:
+> **Status: alpha (v0.5.0).** 181 unit tests pass. v0.5.0 makes the
+> app the product: double-click `Winfall.vbs`, the orb appears, hold
+> Ctrl+Space and talk — first run opens Settings for your API key
+> (NVIDIA by default), no terminal and no environment variables to set
+> by hand. Background mode, companion and guide overlay were verified
+> live on Windows 11 in earlier versions; the v0.5.0 orb/Settings flow
+> is unit-tested headless and still needs a verified run on real
+> hardware, as do the tray icon, realtime Live sessions and MCP-client
+> interop. Expect rough edges; dry-run first, always. Full checklist:
 > [docs/PARITY.md](docs/PARITY.md).
+
+## Quickstart (the app)
+
+1. Install once (below), then **double-click `Winfall.vbs`** in the repo
+   folder — or make a desktop shortcut to it. No console window; a
+   floating **orb** appears. (`Winfall.bat` is the visible-console
+   fallback for debugging; logs go to `%APPDATA%\Winfall\winfall.log`.)
+2. **First run** opens Settings: pick a provider (NVIDIA default,
+   model `nvidia/nemotron-3.5-super-vl-120b-a12b`), paste your API key
+   into the masked field — or point Winfall at an env file that already
+   holds one — and Save. The key is stored only in
+   `%APPDATA%\Winfall\.env`, never in settings or logs. Instant
+   commands work with no key at all.
+3. **Hold Ctrl+Space, talk, release** (or click the orb): "scroll
+   down", "open notepad", "open browser and search GitHub". Winfall
+   acts and speaks its replies. Right-click the orb for Settings,
+   Mode and Quit.
+4. To let it really drive your mouse/keyboard, open Settings, tick
+   **Enable drive mode** (off by default) and set Mode to **Drive**.
+   Sending/deleting/paying still asks first; passwords/OTPs are never
+   typed; Esc twice stops it.
 
 ## Winfall vs Skydive vs Freefall
 
@@ -43,8 +66,9 @@ only to describe the category of product Winfall is an alternative to.
 
 ## Features
 
-- **Dry-run by default.** Nothing is clicked or typed until you explicitly
-  choose drive mode with `--live` and type `DRIVE` to confirm.
+- **Dry-run by default.** In the app, real input needs the Settings
+  drive toggle (off by default) plus Drive mode; on the CLI it needs
+  `--live` and typing `DRIVE` to confirm, every run.
 - **Instant commands, no model.** "scroll down", "next tab", "zoom in",
   "press ctrl+t", "click", "type hello", "open notepad", "again" — matched
   locally, no API key, no network.
@@ -73,11 +97,17 @@ only to describe the category of product Winfall is an alternative to.
   release to run; a small on-screen pill shows idle / listening /
   thinking / working / done. Partial transcripts start planning while
   you are still speaking.
-- **Tray app + Settings.** `winfall app`: floating orb (click to
-  talk/stop), tray icon with the `[app]` extra, Settings window —
-  background mode by default, drive behind a separate toggle that is
-  off by default, planner/decider `vendor:model`, cursor speed,
-  overlay colours, text-or-spoken replies, private target app.
+- **The app.** Double-click `Winfall.vbs` (or `winfall app`): floating
+  orb (click to talk, right-click for Settings / Mode / Quit, drag to
+  move), Ctrl+Space push-to-talk from anywhere, spoken replies, tray
+  icon with the `[app]` extra, single-instance guard. Settings persist
+  to `%APPDATA%\Winfall\settings.toml`: provider + model (NVIDIA
+  default), masked API-key field (stored in the app `.env` only) or an
+  env-file path, mode (background default), drive toggle off by
+  default, cursor speed, overlay colours, text-or-spoken replies,
+  private target app, max planner steps. A retired model or a key
+  without inference permission (HTTP 403/404/410) is explained out loud
+  and Settings reopens so switching provider/model is one dropdown.
 - **Live mode (preview).** `winfall live`: realtime voice + screen
   session (OpenAI Realtime / Gemini Live); change-gated frames at
   ~1 fps while you talk, fewer idle; speaking interrupts pending
@@ -134,7 +164,8 @@ winfall run --text "scroll down"
 winfall run --text "open notepad"
 ```
 
-Planner tasks need a model. Set one key in your environment (never commit it):
+Planner tasks need a model. In the app, Settings handles the key for
+you. On the CLI, set one key in your environment (never commit it):
 
 ```powershell
 $env:OPENROUTER_API_KEY = "..."
@@ -177,8 +208,8 @@ winfall trading brief                                    # morning brief
 |---|---|---|
 | `dry-run` (default) | Plans, logs, prints every command | untouched |
 | `guide` | Points with an on-screen marker and explains; acting commands are blocked | untouched |
-| `background` | Acts inside the target app via UI Automation elements (`press #N`); needs `--live` + typed `BACKGROUND` | never moves |
-| `drive` | Real input via `SendInput`; needs `--live` + typed `DRIVE` confirmation | moves — Esc twice stops |
+| `background` | Acts inside the target app via UI Automation elements (`press #N`); CLI needs `--live` + typed `BACKGROUND` | never moves |
+| `drive` | Real input via `SendInput`; app needs the Settings drive toggle + Drive mode, CLI needs `--live` + typed `DRIVE` | moves — Esc twice stops |
 
 ## Command grammar
 
@@ -189,7 +220,7 @@ screenshot pixels:
 click X Y [left|right|middle]   double X Y        move X Y
 drag X1 Y1 X2 Y2                scroll X Y DX DY  (DY negative = down)
 type "text"                     press KEY[+KEY]   wait MS
-open "app name"                 say "short reply" point X Y "label"
+open "app name" or "https://…"  say "short reply" point X Y "label"
 press #N                        focus #N          type #N "text"
 circle X Y R                    arrow X1 Y1 X2 Y2 box X1 Y1 X2 Y2
 note X Y "text"                 done "summary"
@@ -242,8 +273,12 @@ required, localhost by default).
 While a planner task runs, a downscaled screenshot and your task text are sent
 to the model provider you picked — that is how screen agents work. Instant
 commands send nothing. A local Ollama model keeps everything on your machine.
-API keys are read from environment variables only and are never logged or
-written to disk. Do not run planner tasks while banking, trading or password
+API keys come from your environment, from the app `.env` file
+(`%APPDATA%\Winfall\.env`, written only by the Settings key field), or
+from an env file you point Settings at — in that order. They are never
+put in `settings.toml` and never logged; `winfall doctor` reports the
+provider, model and which source supplied the key, never the value. Do
+not run planner tasks while banking, trading or password
 managers are on screen. See [SECURITY.md](SECURITY.md).
 
 ## Roadmap
