@@ -47,6 +47,14 @@ def _ints(tokens, count, verb, allow_negative=()):
     return tuple(out)
 
 
+def _element_index(token, verb):
+    match = re.fullmatch(r"#([1-9][0-9]*)", token)
+    if not match:
+        raise CommandError(
+            f"{verb}: {token!r} is not an element reference like #3")
+    return int(match.group(1))
+
+
 def _quoted(tokens, verb):
     if len(tokens) != 1:
         raise CommandError(f'{verb} expects one quoted string, e.g. {verb} "text"')
@@ -82,9 +90,23 @@ def parse_command(line: str) -> Command:
     if verb == "scroll":
         # DX/DY are wheel notches; negative DY scrolls down.
         return Command("scroll", _ints(rest, 4, verb, allow_negative=(2, 3)), raw=raw)
+    if verb == "type" and rest and rest[0].startswith("#"):
+        # Background mode: type into UI Automation element #N.
+        index = _element_index(rest[0], verb)
+        return Command("type_element", (index,),
+                       text=_quoted(rest[1:], verb), raw=raw)
     if verb in ("type", "open", "say", "done"):
         return Command(verb, (), text=_quoted(rest, verb), raw=raw)
+    if verb == "focus":
+        if len(rest) != 1:
+            raise CommandError("focus expects one element, e.g. focus #3")
+        return Command("focus_element", (_element_index(rest[0], verb),),
+                       raw=raw)
     if verb == "press":
+        if len(rest) == 1 and rest[0].startswith("#"):
+            # Background mode: invoke UI Automation element #N.
+            return Command("press_element",
+                           (_element_index(rest[0], verb),), raw=raw)
         if len(rest) != 1:
             raise CommandError("press expects one key combo, e.g. press ctrl+t")
         combo = rest[0].lower()
@@ -115,4 +137,7 @@ click X Y [left|right|middle]   double X Y        move X Y
 drag X1 Y1 X2 Y2                scroll X Y DX DY  (DY negative = down)
 type "text"                     press KEY[+KEY]   wait MS
 open "app name"                 say "short reply" point X Y "label"
+press #N                        focus #N          type #N "text"
 done "summary\""""
+# press/focus/type #N act on the numbered UI Automation element table and
+# are the only acting verbs allowed in background mode (pointer stays put).
