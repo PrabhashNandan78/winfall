@@ -8,3 +8,8 @@ build/
 .env
 runs/
 .pytest_cache/
+
+# personal trading config/settings — never commit
+winfall.toml
+trading-settings*.json
+trading-settings*.jsonl

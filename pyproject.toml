@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "winfall"
-version = "0.1.0"
+version = "0.2.0"
 description = "Talk, it clicks — voice + screen agent for Windows that works with any model"
 readme = "README.md"
 license = { text = "MIT" }
