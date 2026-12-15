@@ -13,9 +13,16 @@ class Mode(str, Enum):
     DRY_RUN = "dry-run"   # default: plan and log, execute nothing
     GUIDE = "guide"       # point/say/done only, never acts
     DRIVE = "drive"       # real mouse/keyboard (requires --live + confirmation)
+    BACKGROUND = "background"  # act inside one app via UI Automation
+                               # elements (#N); pointer never moves
 
 
 _GUIDE_ALLOWED = {"point", "say", "done", "wait"}
+# Background mode may only act through the element table: pixel input would
+# move the user's pointer / steal focus, which is drive mode's job.
+_BACKGROUND_ALLOWED = {"press_element", "focus_element", "type_element",
+                       "point", "say", "done", "wait"}
+_ELEMENT_VERBS = {"press_element", "focus_element", "type_element"}
 _NON_ACTING = {"point", "say", "done", "wait", "move"}
 _CREDENTIAL_RE = re.compile(
     r"\b(password|passcode|otp|one[- ]time (code|password|pin)|2fa code|"
@@ -43,7 +50,17 @@ DEFAULT_BROKER_PATTERNS = (
 # Bridge processes are never closed by stack control.
 DEFAULT_BRIDGE_PATTERNS = ("vscode_bridge", "vscode-bridge", "bridge")
 _ACTING_VERBS = {"click", "double", "drag", "scroll", "type", "press",
-                 "open", "click_at_cursor", "double_at_cursor"}
+                 "open", "click_at_cursor", "double_at_cursor",
+                 "press_element", "focus_element", "type_element"}
+
+
+def is_risky_text(text: str) -> bool:
+    """True if text mentions an irreversible action needing confirmation."""
+    return bool(text) and bool(_RISKY_RE.search(text))
+
+
+def is_credential_text(text: str) -> bool:
+    return bool(text) and bool(_CREDENTIAL_RE.search(text))
 
 
 def is_order_action(text: str) -> bool:
@@ -70,12 +87,17 @@ class SafetyGate:
                  confirm: Callable[[str], bool] | None = None,
                  profile: str = "default",
                  broker_patterns=DEFAULT_BROKER_PATTERNS,
-                 foreground_title_fn: Callable[[], str] | None = None) -> None:
+                 foreground_title_fn: Callable[[], str] | None = None,
+                 target_title: str = "",
+                 target_title_fn: Callable[[], str] | None = None) -> None:
         self.mode = Mode(mode)
         self.confirm = confirm
         self.profile = profile
         self.broker_patterns = tuple(broker_patterns)
         self.foreground_title_fn = foreground_title_fn
+        # Background mode acts on a target window that may not be in front.
+        self.target_title = target_title
+        self.target_title_fn = target_title_fn
 
     @property
     def trading(self) -> bool:
@@ -89,9 +111,26 @@ class SafetyGate:
         except Exception:
             return ""
 
+    def _target_title(self) -> str:
+        if self.target_title_fn is not None:
+            try:
+                return self.target_title_fn() or ""
+            except Exception:
+                return ""
+        return self.target_title or ""
+
     def broker_foreground(self) -> bool:
         return self.trading and is_broker_window(
             self._foreground_title(), self.broker_patterns)
+
+    def broker_target(self) -> bool:
+        """Background-mode target (or foreground) is a broker/executor window.
+
+        Applies in every profile: background acting inside a broker app is
+        never allowed, trading profile or not.
+        """
+        title = self._target_title() or self._foreground_title()
+        return is_broker_window(title, self.broker_patterns)
 
     def capture_decision(self) -> Decision:
         """May a screenshot be taken/sent to a model right now?"""
@@ -110,7 +149,7 @@ class SafetyGate:
                            "closes trades; that is always your own action")
             # Broker/executor windows are guide-only.
             if self.broker_foreground():
-                if self.mode is Mode.DRIVE:
+                if self.mode in (Mode.DRIVE, Mode.BACKGROUND):
                     return Decision(
                         False, "refused: broker/executor window in front; "
                                "guide mode (point/say) only, never drive input")
@@ -118,8 +157,21 @@ class SafetyGate:
                     return Decision(
                         True, "dry-run only: this would be refused live "
                               "(broker/executor window)", simulated=True)
+        # Background mode: element verbs only, and never inside a
+        # broker/executor target window (any profile).
+        if self.mode is Mode.BACKGROUND:
+            if command.verb not in _BACKGROUND_ALLOWED:
+                return Decision(
+                    False, f"background mode acts only via elements (#N): "
+                           f"{command.verb} blocked (use drive mode for "
+                           f"pixel input)")
+            if command.verb in _ELEMENT_VERBS and self.broker_target():
+                return Decision(
+                    False, "refused: broker/executor target window; "
+                           "guide mode (point/say) only, never background "
+                           "input")
         # Credentials are never typed, in any mode, even with confirmation.
-        if command.verb == "type" and (
+        if command.verb in ("type", "type_element") and (
                 _CREDENTIAL_RE.search(command.text or "")
                 or _CREDENTIAL_RE.search(task_text)):
             return Decision(False, "refused: typing credentials/OTP is never allowed")

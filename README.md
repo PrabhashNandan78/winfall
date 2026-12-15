@@ -10,10 +10,11 @@ free and open source (MIT), runs on Windows, and works with any model:
 OpenAI, Anthropic-style OpenRouter models, Gemini, NVIDIA, or a local Ollama
 model that keeps your screen on your own machine.
 
-> **Status: alpha (v0.2.0).** 53 unit tests pass on Linux and on Windows 11,
-> and dry-run/instant commands are verified on a real Windows laptop. Real
-> drive-mode input, live planner calls and voice still need wider testing.
-> Expect rough edges; dry-run first, always.
+> **Status: alpha (v0.3.0).** 123 unit tests pass; v0.2.0 was verified on
+> Windows 11 (dry-run/instant/trading), and v0.3.0 adds the MCP server,
+> background mode and push-to-talk — those still need their first verified
+> run on a real Windows machine and with real MCP clients. Expect rough
+> edges; dry-run first, always.
 
 ## Winfall vs Skydive vs Freefall
 
@@ -23,10 +24,11 @@ model that keeps your screen on your own machine.
 | Open source | Yes, MIT | No | Yes, MIT |
 | Models | Any: OpenAI, OpenRouter, Gemini, NVIDIA, local Ollama | OpenAI | Any |
 | Price | Free (you pay your model usage, or $0 local) | Paid plan | Free (model usage) |
-| Modes | Dry-run, Guide, Drive | — | Dry-run, Background, Drive, Guide |
+| Modes | Dry-run, Guide, Background, Drive | — | Dry-run, Background, Drive, Guide |
 | Instant no-model commands | Yes | — | Yes |
 | Trading profile | Yes (stack control, risk settings, guide-only broker safety) | No | No |
-| Background mode / MCP server / live mode | Roadmap | — | Yes |
+| Background mode / MCP server | Yes | — | Yes |
+| Live mode (always-on voice+screen) | Roadmap | — | Preview |
 
 Winfall is not affiliated with OpenAI or Freefall. "Skydive" is used here
 only to describe the category of product Winfall is an alternative to.
@@ -51,6 +53,17 @@ only to describe the category of product Winfall is an alternative to.
   milliseconds to `runs/*.jsonl`; `winfall replay runs/` prints the table.
 - **Voice (optional).** Microphone input via SpeechRecognition; spoken replies
   via Windows SAPI, no key needed.
+- **Background mode.** Acts inside one app through its UI Automation
+  element table (`press #3`, `type #5 "hello"`) while your pointer stays
+  put and another app can stay in front. Password fields are never listed
+  or typed into. Needs the `[background]` extra.
+- **MCP server.** `winfall mcp` lets Codex, Claude Code or Cursor observe
+  the screen, run tasks and act — through the same safety gate. Dry-run
+  unless you start it with `--allow-drive`; confirm-required actions are
+  refused over MCP (no human confirm channel).
+- **Push-to-talk + companion.** `winfall talk`: hold Ctrl+Space, speak,
+  release to run; a small on-screen pill shows idle / listening /
+  thinking / working / done.
 - **Trading profile.** Nandan-style stack control merged in: "start
   everything", connection report, morning brief, risk settings with hard
   ceilings and confirm-before-apply, journal/paper score — all instant, no
@@ -68,12 +81,13 @@ git clone https://github.com/PrabhashNandan78/winfall
 cd winfall
 python -m venv .venv
 .venv\Scripts\activate
-pip install -e ".[capture,voice]"
+pip install -e ".[capture,voice,background]"
 ```
 
 The core has zero required dependencies; `[capture]` adds Pillow for
-screenshots and `[voice]` adds SpeechRecognition (microphone input also needs
-PyAudio: `pip install PyAudio`).
+screenshots, `[voice]` adds SpeechRecognition (microphone input also needs
+PyAudio: `pip install PyAudio`), and `[background]` adds uiautomation for
+background mode.
 
 ## Quickstart
 
@@ -108,6 +122,13 @@ Voice:
 
 ```powershell
 winfall run --voice            # speak the task; replies are spoken back
+winfall talk                   # push-to-talk: hold Ctrl+Space, release to run
+```
+
+Background mode (act inside one app, pointer stays put):
+
+```powershell
+winfall run --mode background --live --target "Notepad" --text "type hello in the editor"
 ```
 
 Trading profile (copy `winfall.example.toml` to `winfall.toml` first):
@@ -125,6 +146,7 @@ winfall trading brief                                    # morning brief
 |---|---|---|
 | `dry-run` (default) | Plans, logs, prints every command | untouched |
 | `guide` | Points with an on-screen marker and explains; acting commands are blocked | untouched |
+| `background` | Acts inside the target app via UI Automation elements (`press #N`); needs `--live` + typed `BACKGROUND` | never moves |
 | `drive` | Real input via `SendInput`; needs `--live` + typed `DRIVE` confirmation | moves — Esc twice stops |
 
 ## Command grammar
@@ -137,8 +159,41 @@ click X Y [left|right|middle]   double X Y        move X Y
 drag X1 Y1 X2 Y2                scroll X Y DX DY  (DY negative = down)
 type "text"                     press KEY[+KEY]   wait MS
 open "app name"                 say "short reply" point X Y "label"
+press #N                        focus #N          type #N "text"
 done "summary"
 ```
+
+## Use it from other agents (MCP)
+
+`winfall mcp` serves MCP over stdio: `winfall_observe`, `winfall_run_task`,
+`winfall_task_status`, `winfall_tasks`, `winfall_act`, `winfall_decide`,
+`winfall_point`, `winfall_stop`, `winfall_set_mode`. It starts in dry-run;
+drive/background acting needs `--allow-drive`. Trading safety always applies
+over MCP: order actions refused, broker windows guide-only (no screenshot,
+no input), confirm-required actions refused.
+
+Claude Code:
+
+```powershell
+claude mcp add winfall -- winfall mcp
+```
+
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.winfall]
+command = "winfall"
+args = ["mcp"]
+```
+
+Cursor (`.cursor/mcp.json`):
+
+```json
+{ "mcpServers": { "winfall": { "command": "winfall", "args": ["mcp"] } } }
+```
+
+Add `"--allow-drive"` to `args` only when you want the other agent to really
+act; add `"--profile", "trading"` for the trading profile.
 
 ## Privacy
 
@@ -151,12 +206,10 @@ managers are on screen. See [SECURITY.md](SECURITY.md).
 
 ## Roadmap
 
-- UI Automation element table + background mode (act inside one app while your
-  pointer stays put)
-- MCP server so other agents can observe/act through the same safety gate
-- Push-to-talk hotkey and on-screen companion
-- Private mode: capture only one app's window
-- Packaged Windows installer
+- Live mode: always-on voice + screen session with a realtime model
+- Private mode: capture only one app's window, mask everything else
+- Packaged Windows installer (no Python needed)
+- Signed releases and published latency benchmarks
 
 Architecture notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).

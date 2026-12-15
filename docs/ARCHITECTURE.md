@@ -1,7 +1,7 @@
 # Architecture
 
 ```
-voice / text ──► instant matcher ──hit──► safety gate ──► executor
+voice / text / MCP ──► instant matcher ──hit──► safety gate ──► executor
                       │ miss                                  ▲
                       ▼                                       │
               screen capture (change-gated)                   │
@@ -18,20 +18,24 @@ voice / text ──► instant matcher ──hit──► safety gate ──► 
 |---|---|
 | `commands.py` | The one-command-per-line grammar; parser + validation. Coordinates are screenshot pixels. |
 | `instant.py` | No-model fast path: scroll, tabs, zoom, press, click, type, open, again. |
-| `safety.py` | Modes (dry-run / guide / drive), risky-action confirmation, credential refusal. Every command passes here. |
+| `safety.py` | Modes (dry-run / guide / background / drive), risky-action confirmation, credential refusal, trading order/broker rules. Every command passes here. |
+| `uia.py` | Background mode: UI Automation element table (`#N`, password fields excluded) + `BackgroundExecutor` (Invoke/Value/SetFocus inside the target app, pointer untouched). Optional `uiautomation` extra. |
+| `mcp_server.py` | Stdlib JSON-RPC 2.0 MCP server over stdio: observe / run_task / act / decide / point / stop / set_mode, all through the safety gate. Dry-run unless `--allow-drive`; confirm-required actions refused (no human channel). |
+| `hotkey.py` | Push-to-talk: Ctrl+Space hold/release polling (`GetAsyncKeyState`), injectable key state for tests. |
 | `executor_windows.py` | `DryRunExecutor` (records) and `WindowsExecutor` (ctypes `SendInput`, unicode typing, cursor/screen queries). Imports safely off Windows. |
 | `capture.py` | Pillow `ImageGrab` screenshot, downscaled to 1280px wide JPEG; SHA-256 change gate so unchanged frames are not resent. |
 | `providers.py` | Any-model planner over OpenAI-compatible chat completions via `urllib`. SSE streaming; each complete command line is dispatched as it arrives. `FakeProvider` for demo/tests. |
 | `decider.py` | Offline heuristic answers to typed yes/no questions, so the big model only plans. |
 | `voice.py` | Optional SpeechRecognition input; spoken replies via Windows SAPI (PowerShell). |
-| `overlay.py` | Guide-mode marker: transparent topmost tkinter circle + label, auto-dismiss. |
+| `overlay.py` | Guide-mode marker (transparent topmost circle + label) and the companion pill (idle/listening/thinking/working/paused/done/error), headless-safe. |
 | `agent.py` | The loop: instant first, else capture → planner stream → parse → gate → executor. JSONL run log with capture/inference/dispatch timings; Esc-twice stop on Windows. |
-| `cli.py` | `doctor`, `demo`, `run`, `replay`. Dry-run by default; drive needs `--live` + typed confirmation. |
+| `cli.py` | `doctor`, `demo`, `run`, `replay`, `trading`, `mcp`, `talk`. Dry-run by default; drive/background need `--live` + typed confirmation. |
 
 ## Design choices
 
-- **Stdlib-first core.** Zero required dependencies; Pillow and
-  SpeechRecognition are optional extras. Windows input is raw `SendInput`
+- **Stdlib-first core.** Zero required dependencies; Pillow,
+  SpeechRecognition and uiautomation are optional extras. The MCP server is
+  hand-rolled JSON-RPC over stdio — no SDK. Windows input is raw `SendInput`
   through ctypes, so there is no pyautogui-style dependency to break.
 - **Text command lines, not tool calls.** Any model that can write lines can
   drive Winfall, including small local models through Ollama. Lines are
@@ -44,10 +48,6 @@ voice / text ──► instant matcher ──hit──► safety gate ──► 
 
 ## Roadmap
 
-- UI Automation element table (act on `#N` elements instead of pixels) and a
-  background mode that works inside one app while your pointer stays put.
-- MCP server so other agents (Codex, Claude Code, Cursor) can observe and act
-  through the same safety gate.
-- Push-to-talk hotkey + on-screen companion overlay for drive mode.
+- Live mode: always-on voice + screen with a realtime model.
 - Private mode: capture only one app's window, mask everything else.
 - Packaged Windows installer (no Python needed).

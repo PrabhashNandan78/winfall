@@ -1,4 +1,4 @@
-"""winfall command line: doctor | demo | run | replay | trading.
+"""winfall command line: doctor | demo | run | replay | trading | mcp | talk.
 
 Default is always dry-run. The trading profile merges Nandan-style stack
 control (start/close apps, connection report, risk settings, journal) with
@@ -44,7 +44,9 @@ def cmd_doctor(args) -> int:
     print(f"python   : {platform.python_version()}")
     for label, module, extra in (("capture (Pillow)", "PIL", "capture"),
                                  ("voice (SpeechRecognition)",
-                                  "speech_recognition", "voice")):
+                                  "speech_recognition", "voice"),
+                                 ("background (uiautomation)",
+                                  "uiautomation", "background")):
         present = importlib.util.find_spec(module) is not None
         hint = "" if present else f'  -> pip install "winfall[{extra}]"'
         print(f"{label:28}: {'installed' if present else 'missing'}{hint}")
@@ -113,22 +115,33 @@ def cmd_run(args) -> int:
         return 2
 
     mode = Mode(args.mode)
-    if mode is Mode.DRIVE:
+    if mode in (Mode.DRIVE, Mode.BACKGROUND):
+        word = "DRIVE" if mode is Mode.DRIVE else "BACKGROUND"
         if not args.live:
-            print("drive mode moves your real mouse/keyboard and requires --live.",
+            print(f"{mode.value} mode really acts and requires --live.",
                   file=sys.stderr)
             return 2
-        print("DRIVE mode: winfall will use your real mouse and keyboard.")
+        if mode is Mode.DRIVE:
+            print("DRIVE mode: winfall will use your real mouse and keyboard.")
+        else:
+            print("BACKGROUND mode: winfall will act inside "
+                  f"{args.target or 'the foreground app'} via UI Automation "
+                  "elements; your pointer stays put. Broker/executor "
+                  "windows are refused.")
         print("Esc twice stops it. Risky actions still ask first.")
         try:
-            typed = input("Type DRIVE to confirm: ").strip()
+            typed = input(f"Type {word} to confirm: ").strip()
         except EOFError:
             typed = ""
-        if typed != "DRIVE":
+        if typed != word:
             print("not confirmed; nothing was run.")
             return 2
         try:
-            executor = WindowsExecutor()
+            if mode is Mode.DRIVE:
+                executor = WindowsExecutor()
+            else:
+                from .uia import BackgroundExecutor
+                executor = BackgroundExecutor(title=args.target)
         except RuntimeError as exc:
             print(str(exc), file=sys.stderr)
             return 2
@@ -153,7 +166,7 @@ def cmd_run(args) -> int:
         acting = intent is not None and intent.action in (
             "start_everything", "close_everything", "start_app", "close_app",
             "restart_app", "set_setting", "confirm")
-        if args.live and acting and mode is not Mode.DRIVE:
+        if args.live and acting and mode not in (Mode.DRIVE, Mode.BACKGROUND):
             print("LIVE trading profile: stack/settings changes will really "
                   "happen (trades are still never placed or closed).")
             try:
@@ -166,6 +179,10 @@ def cmd_run(args) -> int:
         elif not args.live and acting:
             print("trading profile: dry-run (add --live to really start/close "
                   "apps or apply settings).")
+
+    gate.target_title = getattr(args, "target", None) or ""
+    if mode is Mode.BACKGROUND and hasattr(executor, "window_title"):
+        gate.target_title_fn = lambda: executor.window_title
 
     provider = None
     if trading_intent is not None:
@@ -333,6 +350,108 @@ def cmd_trading(args) -> int:
     return 2
 
 
+def cmd_mcp(args) -> int:
+    """MCP server over stdio. Stdout is the protocol; logs go to stderr."""
+    from .mcp_server import WinfallMCPServer
+
+    server = WinfallMCPServer(allow_drive=args.allow_drive,
+                              profile=args.profile,
+                              provider_spec=args.provider)
+    print(f"winfall mcp ready (profile={args.profile}, "
+          f"allow_drive={args.allow_drive}); dry-run until set_mode",
+          file=sys.stderr)
+    try:
+        server.serve()
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+def cmd_talk(args) -> int:
+    """Push-to-talk loop: hold Ctrl+Space, speak, release to run."""
+    import threading
+
+    from .hotkey import HotkeyUnavailable, PushToTalk
+    from .overlay import Companion
+
+    mode = Mode(args.mode)
+    if mode in (Mode.DRIVE, Mode.BACKGROUND):
+        word = "DRIVE" if mode is Mode.DRIVE else "BACKGROUND"
+        if not args.live:
+            print(f"{mode.value} mode really acts and requires --live.",
+                  file=sys.stderr)
+            return 2
+        if not _typed_confirmation(
+                word, f"{word} mode for this talk session. "
+                      "Esc twice / Ctrl+C stops."):
+            print("not confirmed; nothing was run.")
+            return 2
+    companion = Companion()
+    companion.set_state("idle", "hold Ctrl+Space to talk")
+    print("Winfall talk: hold Ctrl+Space, speak, release to run. "
+          "Ctrl+C quits.")
+    try:
+        while True:
+            ptt = PushToTalk()
+            try:
+                if not ptt.wait_for_press():
+                    continue
+            except HotkeyUnavailable as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            companion.set_state("listening", "listening…")
+            heard: dict = {}
+
+            def record():
+                try:
+                    heard["text"] = transcribe_once(timeout=60)
+                except VoiceUnavailable as exc:
+                    heard["error"] = str(exc)
+
+            thread = threading.Thread(target=record, daemon=True)
+            thread.start()
+            ptt.wait_for_release()
+            companion.set_state("thinking", "transcribing…")
+            thread.join(timeout=20)
+            if "error" in heard or not heard.get("text"):
+                companion.set_state(
+                    "error", heard.get("error", "nothing heard"))
+                print(f"voice: {heard.get('error', 'nothing heard')}",
+                      file=sys.stderr)
+                if "SpeechRecognition" in heard.get("error", ""):
+                    return 2
+                continue
+            task = heard["text"]
+            print(f"heard: {task!r}")
+            # Reuse the run pipeline; confirmation already taken above.
+            run_args = argparse.Namespace(
+                text=task, voice=True, mode=mode.value, live=True,
+                provider=args.provider, max_turns=args.max_turns,
+                profile=args.profile, config=args.config,
+                target=args.target)
+            companion.set_state("working", task)
+            code = cmd_run(run_args) if mode not in (
+                Mode.DRIVE, Mode.BACKGROUND) else _run_confirmed(run_args)
+            companion.set_state("done" if code == 0 else "error", task)
+            speak("Done." if code == 0 else "That did not finish.")
+    except KeyboardInterrupt:
+        print("\nbye")
+        companion.close()
+        return 130
+
+
+def _run_confirmed(args) -> int:
+    """cmd_run without re-asking the typed confirmation (talk session)."""
+    import builtins
+    word = "DRIVE" if args.mode == Mode.DRIVE.value else "BACKGROUND"
+    real_input = builtins.input
+    builtins.input = lambda prompt="": word
+    try:
+        return cmd_run(args)
+    finally:
+        builtins.input = real_input
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="winfall",
@@ -362,6 +481,35 @@ def build_parser() -> argparse.ArgumentParser:
                      help="trading: Nandan-style stack/settings/journal "
                           "commands + hard trading safety (never trades)")
     run.add_argument("--config", help="path to winfall.toml (trading profile)")
+    run.add_argument("--target",
+                     help="background mode: target window title substring "
+                          "(default: foreground app)")
+    mcp = sub.add_parser(
+        "mcp", help="MCP server over stdio for Codex/Claude Code/Cursor "
+                    "(dry-run unless --allow-drive)",
+        description="MCP server over stdio for Codex/Claude Code/Cursor. "
+                    "Dry-run unless --allow-drive; trading safety always "
+                    "applies.")
+    mcp.add_argument("--allow-drive", action="store_true",
+                     help="allow drive/background acting over MCP "
+                          "(default: dry-run/guide only)")
+    mcp.add_argument("--profile", choices=["default", "trading"],
+                     default="default")
+    mcp.add_argument("--provider", help="vendor:model planner for MCP tasks")
+    talk = sub.add_parser(
+        "talk", help="push-to-talk: hold Ctrl+Space, speak, release to run",
+        description="Push-to-talk: hold Ctrl+Space, speak, release to run. "
+                    "Replies are spoken via Windows SAPI.")
+    talk.add_argument("--mode", choices=[m.value for m in Mode],
+                      default=Mode.DRY_RUN.value)
+    talk.add_argument("--live", action="store_true",
+                      help="required with drive/background mode")
+    talk.add_argument("--provider", help="vendor:model")
+    talk.add_argument("--max-turns", type=int, default=10)
+    talk.add_argument("--profile", choices=["default", "trading"],
+                      default="default")
+    talk.add_argument("--config", help="path to winfall.toml (trading profile)")
+    talk.add_argument("--target", help="background target window title")
     replay = sub.add_parser("replay", help="timing table from run logs")
     replay.add_argument("path", nargs="?", default="runs/")
     trading = sub.add_parser(
@@ -400,7 +548,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     handler = {"doctor": cmd_doctor, "demo": cmd_demo,
                "run": cmd_run, "replay": cmd_replay,
-               "trading": cmd_trading}[args.command]
+               "trading": cmd_trading, "mcp": cmd_mcp,
+               "talk": cmd_talk}[args.command]
     return handler(args)
 
 

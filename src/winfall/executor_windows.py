@@ -189,6 +189,10 @@ class WindowsExecutor:
             time.sleep(args[0] / 1000)
         elif verb == "open":
             self._open(command.text or "")
+        elif verb in ("press_element", "focus_element", "type_element"):
+            raise ValueError(
+                f"{verb} needs background mode (UI Automation); "
+                "drive mode uses pixel coordinates")
         elif verb in ("say", "point", "done"):
             return f"{verb}: {command.text}"
         else:  # pragma: no cover - parser prevents this
