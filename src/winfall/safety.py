@@ -17,13 +17,14 @@ class Mode(str, Enum):
                                # elements (#N); pointer never moves
 
 
-_GUIDE_ALLOWED = {"point", "say", "done", "wait"}
+_ANNOTATION_VERBS = {"circle", "arrow", "box", "note"}
+_GUIDE_ALLOWED = {"point", "say", "done", "wait"} | _ANNOTATION_VERBS
 # Background mode may only act through the element table: pixel input would
 # move the user's pointer / steal focus, which is drive mode's job.
 _BACKGROUND_ALLOWED = {"press_element", "focus_element", "type_element",
-                       "point", "say", "done", "wait"}
+                       "point", "say", "done", "wait"} | _ANNOTATION_VERBS
 _ELEMENT_VERBS = {"press_element", "focus_element", "type_element"}
-_NON_ACTING = {"point", "say", "done", "wait", "move"}
+_NON_ACTING = {"point", "say", "done", "wait", "move"} | _ANNOTATION_VERBS
 _CREDENTIAL_RE = re.compile(
     r"\b(password|passcode|otp|one[- ]time (code|password|pin)|2fa code|"
     r"verification code|cvv|card number)\b", re.IGNORECASE)
@@ -89,7 +90,8 @@ class SafetyGate:
                  broker_patterns=DEFAULT_BROKER_PATTERNS,
                  foreground_title_fn: Callable[[], str] | None = None,
                  target_title: str = "",
-                 target_title_fn: Callable[[], str] | None = None) -> None:
+                 target_title_fn: Callable[[], str] | None = None,
+                 confirm_risky: bool = True) -> None:
         self.mode = Mode(mode)
         self.confirm = confirm
         self.profile = profile
@@ -98,6 +100,9 @@ class SafetyGate:
         # Background mode acts on a target window that may not be in front.
         self.target_title = target_title
         self.target_title_fn = target_title_fn
+        # App setting: may skip the risky prompt only. Credential and
+        # order refusals above are unconditional.
+        self.confirm_risky = confirm_risky
 
     @property
     def trading(self) -> bool:
@@ -180,7 +185,8 @@ class SafetyGate:
             return Decision(False, f"guide mode never acts: {command.verb} blocked")
 
         risky_text = " ".join(filter(None, [task_text, command.text or ""]))
-        if command.verb not in _NON_ACTING and _RISKY_RE.search(risky_text):
+        if (self.confirm_risky and command.verb not in _NON_ACTING
+                and _RISKY_RE.search(risky_text)):
             if self.mode is Mode.DRY_RUN:
                 return Decision(True, "risky action (dry-run: would ask first)",
                                 simulated=True)
