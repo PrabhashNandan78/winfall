@@ -74,13 +74,19 @@ class OpenAICompatProvider:
         self.timeout = timeout
 
     def stream_commands(self, task: str, frame_b64: str | None = None,
-                        history: list[str] | None = None):
+                        history: list[str] | None = None,
+                        elements_text: str | None = None):
         """Yield command lines as the model streams them."""
         if not self.config.has_key:
             raise RuntimeError(
                 f"No API key: set {self.config.key_env} in the environment, "
                 "or use a local model with --provider ollama:<model>.")
         user_content: list[dict] = [{"type": "text", "text": f"Task: {task}"}]
+        if elements_text:
+            user_content[0]["text"] += (
+                "\nUI Automation elements of the target window (background "
+                "mode: act with press #N / focus #N / type #N \"text\"; "
+                "password fields are never listed):\n" + elements_text)
         if history:
             user_content[0]["text"] += "\nAlready done:\n" + "\n".join(history)
         if frame_b64:
@@ -142,6 +148,8 @@ class FakeProvider:
         self.script = list(script or self.DEFAULT_SCRIPT)
         self.calls = 0
 
-    def stream_commands(self, task, frame_b64=None, history=None):
+    def stream_commands(self, task, frame_b64=None, history=None,
+                        elements_text=None):
         self.calls += 1
+        self.last_elements_text = elements_text
         yield from self.script
