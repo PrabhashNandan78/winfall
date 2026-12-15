@@ -1,16 +1,35 @@
 # Winfall
 
-**Talk, it clicks — a voice + screen agent for Windows that works with any model.**
+**The open-source Skydive alternative for Windows. Talk, it clicks.**
 
-Say or type what you want. Winfall looks at your screen, plans one command per
-line, passes every command through a safety gate, and acts — or, by default,
-only shows you what it *would* do.
+Winfall is a voice + screen agent for Windows in the style of OpenAI
+Skydive: say or type what you want, it looks at your screen, plans one
+command per line, passes every command through a safety gate, and acts — or,
+by default, only shows you what it *would* do. Unlike Skydive, Winfall is
+free and open source (MIT), runs on Windows, and works with any model:
+OpenAI, Anthropic-style OpenRouter models, Gemini, NVIDIA, or a local Ollama
+model that keeps your screen on your own machine.
 
-> **Status: alpha (v0.2.0).** The logic (grammar, instant commands, safety
-> gate, planner streaming, agent loop) is developed and unit-tested on Linux.
-> The Windows input/capture paths (`SendInput`, `ImageGrab`, SAPI, overlay)
-> are written against the Windows APIs but still need their first verified
-> run on a real Windows machine. Expect rough edges; dry-run first, always.
+> **Status: alpha (v0.2.0).** 53 unit tests pass on Linux and on Windows 11,
+> and dry-run/instant commands are verified on a real Windows laptop. Real
+> drive-mode input, live planner calls and voice still need wider testing.
+> Expect rough edges; dry-run first, always.
+
+## Winfall vs Skydive vs Freefall
+
+|  | Winfall | OpenAI Skydive | Freefall |
+|---|---|---|---|
+| Platform | **Windows** | macOS | macOS |
+| Open source | Yes, MIT | No | Yes, MIT |
+| Models | Any: OpenAI, OpenRouter, Gemini, NVIDIA, local Ollama | OpenAI | Any |
+| Price | Free (you pay your model usage, or $0 local) | Paid plan | Free (model usage) |
+| Modes | Dry-run, Guide, Drive | — | Dry-run, Background, Drive, Guide |
+| Instant no-model commands | Yes | — | Yes |
+| Trading profile | Yes (stack control, risk settings, guide-only broker safety) | No | No |
+| Background mode / MCP server / live mode | Roadmap | — | Yes |
+
+Winfall is not affiliated with OpenAI or Freefall. "Skydive" is used here
+only to describe the category of product Winfall is an alternative to.
 
 ## Features
 
@@ -145,8 +164,9 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Credit
 
 Inspired by [Freefall](https://github.com/walidboulanouar/freefall), the
-open-source voice + screen agent for macOS. Winfall is an original,
-independent implementation for Windows and is not affiliated with Freefall.
+open-source voice + screen agent for macOS, and built as a Windows
+alternative to OpenAI Skydive. Winfall is an original, independent
+implementation and is not affiliated with Freefall or OpenAI.
 
 ## License
 

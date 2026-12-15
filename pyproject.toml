@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "winfall"
 version = "0.2.0"
-description = "Talk, it clicks — voice + screen agent for Windows that works with any model"
+description = "The open-source Skydive alternative for Windows. Talk, it clicks — voice + screen agent that works with any model"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
