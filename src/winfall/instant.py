@@ -5,6 +5,7 @@ Returns None for anything it does not recognise so the planner handles it.
 from __future__ import annotations
 
 import re
+from urllib.parse import quote_plus
 
 from .commands import Command
 
@@ -25,6 +26,14 @@ class InstantMatcher:
 
     def __init__(self) -> None:
         self._last_scroll: Command | None = None
+
+    def peek(self, text: str) -> Command | None:
+        """match() without consuming state (routing checks)."""
+        saved = self._last_scroll
+        try:
+            return self.match(text)
+        finally:
+            self._last_scroll = saved
 
     def match(self, text: str) -> Command | None:
         original = text.strip()
@@ -77,7 +86,18 @@ class InstantMatcher:
         m = re.match(r"open (?:the )?(.+)", original, flags=re.IGNORECASE)
         if m:
             app = m.group(1).strip().strip('"')
+            # "open chrome and search github" is a compound task for the
+            # planner, not an app literally named that.
+            if re.search(r"\band\b|\bthen\b", app, flags=re.IGNORECASE):
+                return None
             app = re.sub(r"\s+(app|application|folder)$", "", app, flags=re.IGNORECASE)
             return Command("open", (), text=app, raw=f'open "{app}"')
+
+        m = re.fullmatch(r"search (?:for )?(.+)", low)
+        if m and not re.search(
+                r"\b(file|files|folder|computer|pc|email|inbox|drive)\b",
+                m.group(1)):
+            url = "https://www.google.com/search?q=" + quote_plus(m.group(1))
+            return Command("open", (), text=url, raw=f'open "{url}"')
 
         return None

@@ -7,6 +7,7 @@ when constructed/used off Windows.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -252,14 +253,44 @@ class WindowsExecutor:
             raise ValueError(f"executor does not know verb {verb!r}")
         return f"did {command}"
 
-    @staticmethod
-    def _open(app: str) -> None:
-        if os.path.exists(app):
-            os.startfile(app)  # noqa: S606 - user asked to open it
+    # Friendly names -> what Windows can actually launch.
+    _OPEN_ALIASES = {
+        "chrome": "chrome", "google chrome": "chrome",
+        "edge": "msedge", "microsoft edge": "msedge",
+        "firefox": "firefox", "notepad": "notepad",
+        "calculator": "calc", "explorer": "explorer",
+        "file explorer": "explorer", "paint": "mspaint",
+        "browser": "https://www.google.com",
+        "web browser": "https://www.google.com",
+    }
+    _URL_RE = re.compile(r"^https?://[^\s]+$", re.IGNORECASE)
+    _DOMAIN_RE = re.compile(
+        r"^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+"
+        r"(?:/[^\s]*)?$", re.IGNORECASE)
+    _SHELL_META_RE = re.compile(r'[&|^%<>";:]')
+
+    @classmethod
+    def _open(cls, app: str) -> None:
+        app = (app or "").strip().strip('"')
+        if not app:
+            raise ValueError("open: nothing to open")
+        target = cls._OPEN_ALIASES.get(app.lower(), app)
+        if cls._URL_RE.match(target):
+            # http/https only: arbitrary protocol handlers (file:, ms-*,
+            # app protocols) are not launched from planner output.
+            os.startfile(target)  # noqa: S606 - user asked to open it
             return
-        exe = shutil.which(app) or shutil.which(app + ".exe")
+        if cls._DOMAIN_RE.match(target) and " " not in target:
+            os.startfile("https://" + target)
+            return
+        if os.path.exists(target):
+            os.startfile(target)
+            return
+        exe = shutil.which(target) or shutil.which(target + ".exe")
         if exe:
             subprocess.Popen([exe], shell=False)
             return
-        # Let Windows resolve Start-menu app names / protocols.
-        subprocess.Popen(["cmd", "/c", "start", "", app], shell=False)
+        if cls._SHELL_META_RE.search(target):
+            raise ValueError(f"open: refusing unsafe app name {app!r}")
+        # Let Windows resolve Start-menu app names.
+        subprocess.Popen(["cmd", "/c", "start", "", target], shell=False)
