@@ -1,4 +1,5 @@
-"""winfall command line: doctor | demo | run | replay | trading | mcp | talk.
+"""winfall command line: doctor | demo | run | replay | trading | mcp |
+talk | app | live | brain.
 
 Default is always dry-run. The trading profile merges Nandan-style stack
 control (start/close apps, connection report, risk settings, journal) with
@@ -19,7 +20,7 @@ from .agent import Agent
 from .capture import CaptureUnavailable, capture_screen, fake_frame
 from .executor_windows import DryRunExecutor, WindowsExecutor
 from .overlay import show_point
-from .providers import FakeProvider, OpenAICompatProvider, VENDORS, resolve_provider
+from .providers import FakeProvider, VENDORS, make_provider, resolve_provider
 from .safety import Mode, SafetyGate
 from .trading import (SettingsError, TradingAssistant, foreground_window_title,
                       load_config, parse_trading_command)
@@ -46,7 +47,10 @@ def cmd_doctor(args) -> int:
                                  ("voice (SpeechRecognition)",
                                   "speech_recognition", "voice"),
                                  ("background (uiautomation)",
-                                  "uiautomation", "background")):
+                                  "uiautomation", "background"),
+                                 ("app tray (pystray)", "pystray", "app"),
+                                 ("live (websockets, optional)",
+                                  "websockets", "live")):
         present = importlib.util.find_spec(module) is not None
         hint = "" if present else f'  -> pip install "winfall[{extra}]"'
         print(f"{label:28}: {'installed' if present else 'missing'}{hint}")
@@ -138,7 +142,10 @@ def cmd_run(args) -> int:
             return 2
         try:
             if mode is Mode.DRIVE:
-                executor = WindowsExecutor()
+                from .takeover import TakeoverMonitor
+                executor = WindowsExecutor(
+                    cursor_speed=getattr(args, "cursor_speed", "default"),
+                    takeover=TakeoverMonitor())
             else:
                 from .uia import BackgroundExecutor
                 executor = BackgroundExecutor(title=args.target)
@@ -191,7 +198,7 @@ def cmd_run(args) -> int:
         try:
             config = resolve_provider(args.provider)
             if config.has_key:
-                provider = OpenAICompatProvider(config)
+                provider = make_provider(args.provider)
             else:
                 print(f"note: {config.key_env} is not set; instant commands "
                       "still work, planner tasks will explain what to set.")
@@ -199,7 +206,19 @@ def cmd_run(args) -> int:
             print(f"provider error: {exc}", file=sys.stderr)
             return 2
 
+    private_target = getattr(args, "private_target", None)
+    if private_target:
+        from .capture import capture_window
+        from .safety import is_broker_window
+        if is_broker_window(private_target):
+            print("private target refused: broker/executor windows are "
+                  "never captured.", file=sys.stderr)
+            return 2
+
     def capture():
+        if private_target:
+            from .capture import capture_window
+            return capture_window(private_target)
         return capture_screen()
 
     capture_fn = capture
@@ -211,13 +230,21 @@ def cmd_run(args) -> int:
             print('note: Pillow missing, planner gets no screenshot. '
                   'pip install "winfall[capture]"')
             capture_fn = None
+    from .overlay import AnnotationState, show_annotation, show_text_reply
+    from .overlay import annotation_from_command
+    annotation_state = AnnotationState()
     agent = Agent(provider=provider, executor=executor,
                   gate=gate,
                   capture_fn=capture_fn, max_turns=args.max_turns,
                   voice_enabled=args.voice, speak_fn=speak,
                   point_fn=show_point if mode is Mode.GUIDE else None,
                   trading_assistant=trading_assistant,
-                  trading_confirm=_confirm if args.live else None)
+                  trading_confirm=_confirm if args.live else None,
+                  annotation_fn=lambda cmd: show_annotation(
+                      annotation_from_command(cmd), state=annotation_state),
+                  text_reply_fn=(lambda text: show_text_reply(
+                      text, state=annotation_state))
+                  if getattr(args, "text_replies", False) else None)
     print(f"mode: {mode.value}   task: {task}")
     try:
         result = agent.run(task)
@@ -351,12 +378,28 @@ def cmd_trading(args) -> int:
 
 
 def cmd_mcp(args) -> int:
-    """MCP server over stdio. Stdout is the protocol; logs go to stderr."""
-    from .mcp_server import WinfallMCPServer
+    """MCP server over stdio (default) or HTTP with bearer token."""
+    from .mcp_server import WinfallMCPServer, serve_http
 
     server = WinfallMCPServer(allow_drive=args.allow_drive,
                               profile=args.profile,
-                              provider_spec=args.provider)
+                              provider_spec=args.provider,
+                              decider_spec=args.decider,
+                              private_target=args.private_target or "")
+    if args.http:
+        try:
+            httpd = serve_http(server, bind=args.http,
+                               allow_remote=args.allow_remote)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(f"winfall mcp HTTP on {args.http} (bearer token required); "
+              "dry-run until set_mode", file=sys.stderr)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            return 130
+        return 0
     print(f"winfall mcp ready (profile={args.profile}, "
           f"allow_drive={args.allow_drive}); dry-run until set_mode",
           file=sys.stderr)
@@ -364,6 +407,89 @@ def cmd_mcp(args) -> int:
         server.serve()
     except KeyboardInterrupt:
         return 130
+    return 0
+
+
+def cmd_app(args) -> int:
+    from .app import run_app
+    return run_app(settings_path=args.settings)
+
+
+def cmd_brain(args) -> int:
+    """Brain server: websocket remote/headless control (token required)."""
+    from .brain_server import BrainServer
+    try:
+        server = BrainServer(allow_drive=args.allow_drive,
+                             profile=args.profile,
+                             provider_spec=args.provider)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(f"winfall brain on ws://{args.bind} (token required); "
+          "dry-run until a task asks otherwise", file=sys.stderr)
+    try:
+        server.serve_forever(bind=args.bind,
+                             allow_remote=args.allow_remote)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+def cmd_live(args) -> int:
+    """Live mode (preview): realtime voice + screen session."""
+    from .live import LiveSession, LiveUnavailable, connect_live
+    mode = Mode(args.mode)
+    if mode in (Mode.DRIVE, Mode.BACKGROUND):
+        if not args.live:
+            print(f"{mode.value} mode really acts and requires --live.",
+                  file=sys.stderr)
+            return 2
+        word = "DRIVE" if mode is Mode.DRIVE else "BACKGROUND"
+        if not _typed_confirmation(
+                word, f"Live mode (preview) in {mode.value} mode. "
+                      "Esc twice / Ctrl+C stops; speaking interrupts."):
+            print("not confirmed; nothing was run.")
+            return 2
+    try:
+        transport = connect_live(args.provider)
+    except LiveUnavailable as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if mode is Mode.DRIVE:
+        from .takeover import TakeoverMonitor
+        executor = WindowsExecutor(cursor_speed=args.cursor_speed,
+                                   takeover=TakeoverMonitor())
+    elif mode is Mode.BACKGROUND:
+        from .uia import BackgroundExecutor
+        executor = BackgroundExecutor(title=args.target)
+    else:
+        executor = DryRunExecutor()
+    gate = SafetyGate(mode, confirm=_confirm, profile=args.profile,
+                      foreground_title_fn=foreground_window_title,
+                      target_title=args.target or "")
+    private_target = args.private_target
+
+    def capture():
+        if private_target:
+            from .capture import capture_window
+            return capture_window(private_target)
+        return capture_screen()
+
+    session = LiveSession(transport, gate=gate, executor=executor,
+                          capture_fn=capture, speak_fn=speak)
+    print("Winfall live (preview): talk naturally; speaking interrupts "
+          "pending actions. Ctrl+C ends the session.")
+    try:
+        result = session.run()
+    except KeyboardInterrupt:
+        session.stop()
+        return 130
+    print(f"live session ended: {len(result.executed)} executed, "
+          f"{len(result.blocked)} blocked, {result.cancelled} cancelled "
+          "by barge-in")
     return 0
 
 
@@ -428,7 +554,8 @@ def cmd_talk(args) -> int:
                 text=task, voice=True, mode=mode.value, live=True,
                 provider=args.provider, max_turns=args.max_turns,
                 profile=args.profile, config=args.config,
-                target=args.target)
+                target=args.target, decider="local", private_target=None,
+                cursor_speed="default", text_replies=False)
             companion.set_state("working", task)
             code = cmd_run(run_args) if mode not in (
                 Mode.DRIVE, Mode.BACKGROUND) else _run_confirmed(run_args)
@@ -472,9 +599,20 @@ def build_parser() -> argparse.ArgumentParser:
                      default=Mode.DRY_RUN.value)
     run.add_argument("--live", action="store_true",
                      help="required with --mode drive (real mouse/keyboard)")
-    run.add_argument("--provider",
-                     help="vendor:model, e.g. openrouter:anthropic/claude-haiku-4.5 "
-                          "or ollama:llama3.2-vision")
+    run.add_argument("--provider", "--model", dest="provider",
+                     help="vendor:model, e.g. openrouter:anthropic/claude-haiku-4.5, "
+                          "anthropic:claude-haiku-4-5, ollama:llama3.2-vision, "
+                          "lmstudio:<model>, vllm:<model>")
+    run.add_argument("--decider", default="local",
+                     help="fast decider: local | off | vendor:model")
+    run.add_argument("--private-target",
+                     help="private mode: capture only this window "
+                          "(title substring)")
+    run.add_argument("--cursor-speed",
+                     choices=["slow", "default", "fast", "instant"],
+                     default="default")
+    run.add_argument("--text-replies", action="store_true",
+                     help="on-screen text reply bubble instead of voice")
     run.add_argument("--max-turns", type=int, default=10)
     run.add_argument("--profile", choices=["default", "trading"],
                      default="default",
@@ -495,7 +633,20 @@ def build_parser() -> argparse.ArgumentParser:
                           "(default: dry-run/guide only)")
     mcp.add_argument("--profile", choices=["default", "trading"],
                      default="default")
-    mcp.add_argument("--provider", help="vendor:model planner for MCP tasks")
+    mcp.add_argument("--provider", "--model", dest="provider",
+                     help="vendor:model planner for MCP tasks")
+    mcp.add_argument("--http", metavar="HOST:PORT",
+                     help="serve MCP over HTTP instead of stdio "
+                          "(default bind 127.0.0.1:8770; bearer token "
+                          "from WINFALL_MCP_TOKEN required)")
+    mcp.add_argument("--allow-remote", action="store_true",
+                     help="allow non-localhost HTTP bind (token still "
+                          "required)")
+    mcp.add_argument("--decider", default="local",
+                     help="fast decider: local | off | vendor:model")
+    mcp.add_argument("--private-target",
+                     help="private mode: observe captures only this "
+                          "window (title substring)")
     talk = sub.add_parser(
         "talk", help="push-to-talk: hold Ctrl+Space, speak, release to run",
         description="Push-to-talk: hold Ctrl+Space, speak, release to run. "
@@ -504,12 +655,45 @@ def build_parser() -> argparse.ArgumentParser:
                       default=Mode.DRY_RUN.value)
     talk.add_argument("--live", action="store_true",
                       help="required with drive/background mode")
-    talk.add_argument("--provider", help="vendor:model")
+    talk.add_argument("--provider", "--model", dest="provider",
+                      help="vendor:model")
     talk.add_argument("--max-turns", type=int, default=10)
     talk.add_argument("--profile", choices=["default", "trading"],
                       default="default")
     talk.add_argument("--config", help="path to winfall.toml (trading profile)")
     talk.add_argument("--target", help="background target window title")
+    app = sub.add_parser(
+        "app", help="tray app: floating orb + Settings window "
+                    "(background default; drive toggle off by default)")
+    app.add_argument("--settings", help="path to settings.toml")
+    live = sub.add_parser(
+        "live", help="live mode (preview): realtime voice + screen "
+                     "session; dry-run by default")
+    live.add_argument("--provider", choices=["openai-realtime",
+                                             "gemini-live"],
+                      default="openai-realtime")
+    live.add_argument("--mode", choices=[m.value for m in Mode],
+                      default=Mode.DRY_RUN.value)
+    live.add_argument("--live", action="store_true",
+                      help="required with drive/background mode")
+    live.add_argument("--profile", choices=["default", "trading"],
+                      default="default")
+    live.add_argument("--target", help="background target window title")
+    live.add_argument("--private-target",
+                      help="capture only this window (title substring)")
+    live.add_argument("--cursor-speed",
+                      choices=["slow", "default", "fast", "instant"],
+                      default="default")
+    brain = sub.add_parser(
+        "brain", help="brain server: websocket remote/headless control "
+                      "(WINFALL_BRAIN_TOKEN required)")
+    brain.add_argument("--bind", default="127.0.0.1:8771")
+    brain.add_argument("--allow-remote", action="store_true")
+    brain.add_argument("--allow-drive", action="store_true")
+    brain.add_argument("--profile", choices=["default", "trading"],
+                       default="default")
+    brain.add_argument("--provider", "--model", dest="provider",
+                       help="vendor:model planner")
     replay = sub.add_parser("replay", help="timing table from run logs")
     replay.add_argument("path", nargs="?", default="runs/")
     trading = sub.add_parser(
@@ -549,7 +733,8 @@ def main(argv=None) -> int:
     handler = {"doctor": cmd_doctor, "demo": cmd_demo,
                "run": cmd_run, "replay": cmd_replay,
                "trading": cmd_trading, "mcp": cmd_mcp,
-               "talk": cmd_talk}[args.command]
+               "talk": cmd_talk, "app": cmd_app, "live": cmd_live,
+               "brain": cmd_brain}[args.command]
     return handler(args)
 
 

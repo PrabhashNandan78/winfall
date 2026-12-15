@@ -124,6 +124,21 @@ def parse_command(line: str) -> Command:
             raise CommandError('point expects: point X Y "label"')
         x, y = _ints(rest[:2], 2, verb)
         return Command("point", (x, y), text=_quoted(rest[2:], verb), raw=raw)
+    if verb == "circle":
+        x, y, r = _ints(rest, 3, verb)
+        if r == 0:
+            raise CommandError("circle: radius must be > 0")
+        return Command("circle", (x, y, r), raw=raw)
+    if verb == "arrow":
+        return Command("arrow", _ints(rest, 4, verb), raw=raw)
+    if verb == "box":
+        x1, y1, x2, y2 = _ints(rest, 4, verb)
+        return Command("box", (x1, y1, x2, y2), raw=raw)
+    if verb == "note":
+        if len(rest) < 3:
+            raise CommandError('note expects: note X Y "text"')
+        x, y = _ints(rest[:2], 2, verb)
+        return Command("note", (x, y), text=_quoted(rest[2:], verb), raw=raw)
     if verb in ("click_at_cursor", "double_at_cursor"):
         button = rest[0].lower() if rest else "left"
         if button not in BUTTONS or len(rest) > 1:
@@ -138,6 +153,7 @@ drag X1 Y1 X2 Y2                scroll X Y DX DY  (DY negative = down)
 type "text"                     press KEY[+KEY]   wait MS
 open "app name"                 say "short reply" point X Y "label"
 press #N                        focus #N          type #N "text"
-done "summary\""""
+circle X Y R                    arrow X1 Y1 X2 Y2 box X1 Y1 X2 Y2
+note X Y "text"                 done "summary\""""
 # press/focus/type #N act on the numbered UI Automation element table and
 # are the only acting verbs allowed in background mode (pointer stays put).
