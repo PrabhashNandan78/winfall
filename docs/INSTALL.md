@@ -9,8 +9,12 @@ the tray app and Live transport helpers.
 ```powershell
 pipx install "winfall[all]"        # or: uv tool install "winfall[all]"
 winfall doctor
-winfall app                        # tray + orb + Settings
+winfall app                        # the orb app (first run asks for a key)
 ```
+
+From a source checkout, double-click `Winfall.vbs` in the repo folder
+instead (no console; `Winfall.bat` shows one for debugging). Make a
+desktop shortcut to `Winfall.vbs` for one-click launch.
 
 ## From source
 
@@ -45,8 +49,10 @@ The exe is not code-signed yet, so SmartScreen will warn on first run.
 
 ## Keys
 
-API keys come from environment variables only — never from settings
-files, never logged: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+In the app, paste your key into Settings (stored only in
+`%APPDATA%\Winfall\.env`) or point Settings at an env file that holds
+one; a real environment variable wins over both. Keys never go in
+`settings.toml` and are never logged: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`,
 `WINFALL_API_KEY` (custom), `WINFALL_MCP_TOKEN` (MCP HTTP),
 `WINFALL_BRAIN_TOKEN` (brain server). Local models (Ollama, LM Studio,

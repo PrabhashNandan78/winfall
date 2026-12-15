@@ -21,6 +21,7 @@ class RunResult:
     executed: list[Command] = field(default_factory=list)
     blocked: list[tuple[Command, str]] = field(default_factory=list)
     summary: str = ""
+    error: str = ""          # planner/executor failure, speakable, or ""
     turns: int = 0
     log_path: Path | None = None
     instant: bool = False
@@ -28,12 +29,12 @@ class RunResult:
 
 class Agent:
     def __init__(self, provider=None, executor=None, gate: SafetyGate | None = None,
-                 capture_fn=None, max_turns: int = 10, log_dir="runs",
+                 capture_fn=None, max_turns: int = 25, log_dir="runs",
                  voice_enabled: bool = False, speak_fn=None, point_fn=None,
                  print_fn=print, trading_assistant=None,
                  trading_confirm=None, element_table_fn=None,
                  on_state=None, annotation_fn=None, text_reply_fn=None,
-                 takeover=None) -> None:
+                 takeover=None, instant_matcher=None) -> None:
         from .executor_windows import DryRunExecutor
 
         self.provider = provider
@@ -55,7 +56,7 @@ class Agent:
         self.annotation_fn = annotation_fn
         self.text_reply_fn = text_reply_fn
         self.takeover = takeover
-        self.instant = InstantMatcher()
+        self.instant = instant_matcher or InstantMatcher()
         self._stop = threading.Event()
         self._change_gate = ChangeGate()
 
@@ -209,9 +210,23 @@ class Agent:
                 result.instant = True
                 result.turns = 1
                 self.print(f"instant (no model): {instant}")
-                self._dispatch(instant, task, result, log_path,
-                               {"capture_ms": 0, "inference_ms": 0})
-                result.summary = result.summary or "instant command handled"
+                try:
+                    self._dispatch(instant, task, result, log_path,
+                                   {"capture_ms": 0, "inference_ms": 0})
+                except Exception as exc:
+                    result.error = str(exc)
+                    result.summary = result.error
+                    self._state("error", result.error)
+                    return result
+                if not result.summary:
+                    result.summary = {
+                        "open": f"Opening {instant.text}",
+                        "scroll": "Scrolled",
+                        "click_at_cursor": "Clicked",
+                        "double_at_cursor": "Double-clicked",
+                        "press": "Done",
+                        "type": "Typed",
+                    }.get(instant.verb, "Done")
                 return result
 
             if self.provider is None:
@@ -247,13 +262,32 @@ class Agent:
                 self._state("thinking", task)
                 elements_text = self._elements_text()
                 try:
-                    stream = self.provider.stream_commands(
-                        task, frame_b64, history,
-                        elements_text=elements_text)
-                except TypeError:  # older/custom provider signature
-                    stream = self.provider.stream_commands(
-                        task, frame_b64, history)
-                for line in stream:
+                    try:
+                        stream = self.provider.stream_commands(
+                            task, frame_b64, history,
+                            elements_text=elements_text)
+                    except TypeError:  # older/custom provider signature
+                        stream = self.provider.stream_commands(
+                            task, frame_b64, history)
+                    lines = iter(stream)
+                except Exception as exc:
+                    result.error = str(exc)
+                    result.summary = result.summary or result.error
+                    self.print(f"  planner error: {exc}")
+                    self._state("error", result.error)
+                    break
+                while True:
+                    try:
+                        line = next(lines)
+                    except StopIteration:
+                        break
+                    except Exception as exc:
+                        result.error = str(exc)
+                        result.summary = result.summary or result.error
+                        self.print(f"  planner error: {exc}")
+                        self._state("error", result.error)
+                        finished = True
+                        break
                     if self._stop.is_set():
                         result.summary = "stopped by user (Esc twice / takeover / stop)"
                         finished = True
@@ -271,9 +305,19 @@ class Agent:
                                              "dispatch_ms": 0})
                         continue
                     history.append(str(command))
-                    if self._dispatch(command, task, result, log_path,
-                                      {"capture_ms": capture_ms,
-                                       "inference_ms": inference_ms}):
+                    try:
+                        dispatched_done = self._dispatch(
+                            command, task, result, log_path,
+                            {"capture_ms": capture_ms,
+                             "inference_ms": inference_ms})
+                    except Exception as exc:
+                        result.error = str(exc)
+                        result.summary = result.summary or result.error
+                        self.print(f"  error: {exc}")
+                        self._state("error", result.error)
+                        finished = True
+                        break
+                    if dispatched_done:
                         finished = True
                         break
                 if finished:

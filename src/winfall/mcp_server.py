@@ -608,7 +608,10 @@ class WinfallMCPServer:
                     for command, reason in result.blocked]
                 record["instant"] = bool(result.instant)
                 record["summary"] = result.summary
+                if getattr(result, "error", ""):
+                    record["error"] = result.error
                 record["status"] = ("stopped" if record["_stop_requested"]
+                                    else "error" if record.get("error")
                                     else "done")
         finally:
             with self._lock:

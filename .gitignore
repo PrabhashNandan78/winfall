@@ -13,3 +13,5 @@ runs/
 winfall.toml
 trading-settings*.json
 trading-settings*.jsonl
+*.log
+winfall.lock

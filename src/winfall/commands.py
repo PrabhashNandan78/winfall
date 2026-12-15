@@ -151,7 +151,7 @@ GRAMMAR_HELP = """\
 click X Y [left|right|middle]   double X Y        move X Y
 drag X1 Y1 X2 Y2                scroll X Y DX DY  (DY negative = down)
 type "text"                     press KEY[+KEY]   wait MS
-open "app name"                 say "short reply" point X Y "label"
+open "app name" or "https://…"  say "short reply" point X Y "label"
 press #N                        focus #N          type #N "text"
 circle X Y R                    arrow X1 Y1 X2 Y2 box X1 Y1 X2 Y2
 note X Y "text"                 done "summary\""""

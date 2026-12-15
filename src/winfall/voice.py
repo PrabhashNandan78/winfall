@@ -1,12 +1,71 @@
 """Voice in (optional SpeechRecognition) and spoken replies (Windows SAPI)."""
 from __future__ import annotations
 
+import array
 import subprocess
 import sys
 
 
 class VoiceUnavailable(RuntimeError):
     pass
+
+
+# SpeechRecognition's default energy_threshold is 300, and its ambient
+# calibration only pulls that down part-way in 0.5s. On a low-gain mic
+# (measured on a real laptop: silence RMS ~0.7, speech RMS 22-194) speech
+# then never crosses the threshold and listen() times out with "nothing
+# heard". Starting low and letting calibration raise it in a loud room
+# works for both: quiet room -> threshold stays low, loud room ->
+# adjust_for_ambient_noise lifts it toward ambient * 1.5.
+_INITIAL_ENERGY_THRESHOLD = 40
+
+
+def _make_recogniser(sr):
+    recogniser = sr.Recognizer()
+    recogniser.energy_threshold = _INITIAL_ENERGY_THRESHOLD
+    recogniser.dynamic_energy_threshold = True
+    return recogniser
+
+
+def normalise_gain(raw: bytes, sample_width: int = 2,
+                   target_peak: int = 22937, max_gain: float = 40.0) -> bytes:
+    """Scale quiet 16-bit PCM up toward ``target_peak`` (0.7 of full scale).
+
+    Low-gain mics hand the recogniser near-silence even when phrase
+    detection works; normalising first makes transcription far more
+    reliable. Already-loud audio (gain would be <= 1.5) is returned
+    unchanged, and gain is capped so a silent clip stays silent rather
+    than amplifying noise to full scale.
+    """
+    if sample_width != 2 or len(raw) < 2:
+        return raw
+    samples = array.array("h")
+    samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    peak = max((abs(s) for s in samples), default=0)
+    if peak == 0:
+        return raw
+    gain = min(target_peak / peak, max_gain)
+    if gain <= 1.5:
+        return raw
+    scaled = array.array(
+        "h", (max(-32768, min(32767, int(s * gain))) for s in samples))
+    if sys.byteorder == "big":
+        scaled.byteswap()
+    return scaled.tobytes()
+
+
+def _normalised(sr, audio):
+    """Return an AudioData with gain normalised, or the original on error."""
+    try:
+        raw = audio.get_raw_data()
+        boosted = normalise_gain(raw, audio.sample_width)
+        if boosted is raw or boosted == raw:
+            return audio
+        return sr.AudioData(boosted, audio.sample_rate, audio.sample_width)
+    except Exception:
+        return audio
 
 
 def transcribe_once(timeout: float = 10.0) -> str:
@@ -21,15 +80,15 @@ def transcribe_once(timeout: float = 10.0) -> str:
         raise VoiceUnavailable(
             'Voice input needs SpeechRecognition: pip install "winfall[voice]" '
             "PyAudio") from None
-    recogniser = sr.Recognizer()
+    recogniser = _make_recogniser(sr)
     try:
         with sr.Microphone() as source:
-            recogniser.adjust_for_ambient_noise(source, duration=0.5)
+            recogniser.adjust_for_ambient_noise(source, duration=1.0)
             audio = recogniser.listen(source, timeout=timeout)
     except Exception as exc:  # no mic / no PyAudio / timeout
         raise VoiceUnavailable(f"microphone unavailable: {exc}") from None
     try:
-        return recogniser.recognize_google(audio)
+        return recogniser.recognize_google(_normalised(sr, audio))
     except Exception as exc:
         raise VoiceUnavailable(f"could not transcribe speech: {exc}") from None
 
@@ -141,7 +200,7 @@ def transcribe_with_partials(session: PartialTranscriptSession,
         raise VoiceUnavailable(
             'Voice input needs SpeechRecognition: pip install '
             '"winfall[voice]" PyAudio') from None
-    recogniser = sr.Recognizer()
+    recogniser = _make_recogniser(sr)
     try:
         source = sr.Microphone()
     except Exception as exc:
@@ -149,14 +208,15 @@ def transcribe_with_partials(session: PartialTranscriptSession,
 
     def _callback(_recogniser, audio):
         try:
-            text = recogniser.recognize_google(audio, show_all=False)
+            text = recogniser.recognize_google(
+                _normalised(sr, audio), show_all=False)
         except Exception:
             return
         if text:
             session.feed_partial(text)
 
     with source as mic:
-        recogniser.adjust_for_ambient_noise(mic, duration=0.5)
+        recogniser.adjust_for_ambient_noise(mic, duration=1.0)
     stop = recogniser.listen_in_background(source, _callback)
     try:
         import time

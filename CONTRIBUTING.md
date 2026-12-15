@@ -27,7 +27,8 @@ Use `FakeProvider` and `DryRunExecutor` in tests.
 
 - Dry-run stays the default. New acting behaviour goes through the safety gate.
 - Never add a path that types passwords/OTPs or bypasses confirmation.
-- Keys come from environment variables only; never log or persist them.
+- Keys never go in settings.toml or logs; the only persisted
+  key store is the app `.env` written by Settings.
 - Keep the core dependency-free (stdlib only). Optional features go behind
   extras in `pyproject.toml`.
 - Mark anything you could not test on real Windows as untested in your PR.

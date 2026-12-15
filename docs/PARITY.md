@@ -1,14 +1,18 @@
 # Parity checklist — Winfall vs Freefall vs Skydive
 
-Feature-by-feature status as of v0.4.0. "Yes" means implemented and
+Feature-by-feature status as of v0.5.0. "Yes" means implemented and
 unit-tested headless; Windows-live verification is tracked separately
 in the README status note. Winfall is an original implementation:
 no code, text, assets or branding copied from Freefall or Skydive.
 
 | Feature | Freefall (macOS) | Skydive (macOS) | Winfall (Windows) |
 |---|---|---|---|
-| Tray / menu-bar app | Yes | — | Yes — `winfall app` (pystray extra; orb+Settings without it) |
-| Floating orb / companion | Companion | Floating orb | Yes — clickable orb + pill, state colours |
+| Tray / menu-bar app | Yes | — | Yes — `winfall app` (pystray extra; orb-only without it) |
+| Floating orb / companion | Companion | Floating orb | Yes — clickable/draggable orb, right-click Settings/Mode/Quit menu, state colours |
+| One-click launch, no terminal | App | App | Yes — `Winfall.vbs` (hidden, pythonw) / `Winfall.bat` (visible fallback), single-instance guard, log in `%APPDATA%\Winfall` |
+| First-run key setup in-app | Settings | Account | Yes — Settings opens when no key is configured: provider dropdown (NVIDIA default), model, masked key field, env-file path; key stored only in app `.env` |
+| Settings persistence | Yes | Yes | Yes — `%APPDATA%\Winfall\settings.toml`; unknown keys/sections preserved |
+| Retired-model / bad-key guidance | — | — | Yes — HTTP 401/403/404/410 explained aloud, Settings reopens; instant commands unaffected |
 | Hold-to-talk | Ctrl+Space | Continuous voice | Yes — Ctrl+Space PTT; continuous in Live |
 | Starts acting while you speak | Partial transcripts | Yes | Yes — partial transcripts feed planner early |
 | Interrupt / redirect mid-task | Esc twice | Voice interrupt | Yes — Esc twice, orb/stop button, Live barge-in |
@@ -46,6 +50,11 @@ no code, text, assets or branding copied from Freefall or Skydive.
   fake transport; real OpenAI Realtime / Gemini Live sessions, real
   microphone streaming and tray-icon behaviour still need verified
   runs on Windows hardware.
+- The v0.5.0 orb app (Settings window, orb menu, Ctrl+Space polling,
+  one-click launchers) is unit-tested headless; a verified end-to-end
+  run on Windows hardware (double-click → talk → acts → speaks) is
+  still owed. Push-to-talk transcription uses phrase detection, so
+  recording can end a beat after you release Ctrl+Space.
 - The exe is **unsigned** until releases are signed; SmartScreen warns.
 - Skydive's exact voice/personality and Freefall's macOS integrations
   are theirs; Winfall matches the feature set with Windows equivalents,

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "winfall"
-version = "0.4.0"
+version = "0.5.0"
 description = "The open-source Skydive alternative for Windows. Talk, it clicks — voice + screen agent that works with any model"
 readme = "README.md"
 license = { text = "MIT" }
