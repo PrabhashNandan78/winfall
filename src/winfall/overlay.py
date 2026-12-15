@@ -284,24 +284,37 @@ def show_text_reply(text: str, duration_ms: int = 5000,
 
 
 class Orb:
-    """Floating companion orb: click to talk/stop, colour shows state.
+    """Floating companion orb: click to talk, right-click for the menu.
 
     Headless-safe like Companion: state/click logic works without a
     display; ``on_click`` is invoked on orb clicks (and by tests).
+    ``menu_builder(root) -> tk.Menu`` supplies the right-click menu
+    (Settings / Mode / Quit in the app); without it, right-click stops
+    the session. ``master`` parents the orb window to an existing
+    tkinter root (the app shell) instead of creating a second root.
+    ``marshal(fn)`` schedules GUI work on the main thread when state
+    changes arrive from worker threads. Dragging moves the orb; a
+    press without movement is a click.
     """
 
     def __init__(self, on_click=None, on_stop=None, color: str = "#2563eb",
-                 enabled: bool = True) -> None:
+                 enabled: bool = True, master=None, menu_builder=None,
+                 marshal=None) -> None:
         self.on_click = on_click
         self.on_stop = on_stop
         self.color = color
         self.enabled = enabled
+        self.master = master
+        self.menu_builder = menu_builder
+        self.marshal = marshal
         self.state = "idle"
         self.label = ""
         self.available = False
         self._root = None
         self._canvas = None
         self._gui_failed = False
+        self._drag_origin = None
+        self._dragged = False
 
     def click(self) -> None:
         """Orb click toggles talk/stop via the host callback."""
@@ -319,13 +332,19 @@ class Orb:
         self.state, self.label = state, label
         if not self.enabled or self._gui_failed:
             return False
+        if self.marshal is not None:
+            self.marshal(self._show)
+            return True
         return self._show()
 
     def _show(self) -> bool:
         try:
             import tkinter as tk
             if self._root is None:
-                root = tk.Tk()
+                if self.master is not None:
+                    root = tk.Toplevel(self.master)
+                else:
+                    root = tk.Tk()
                 root.overrideredirect(True)
                 root.attributes("-topmost", True)
                 try:
@@ -336,8 +355,10 @@ class Orb:
                 canvas = tk.Canvas(root, width=72, height=72, bg=background,
                                    highlightthickness=0)
                 canvas.pack()
-                canvas.bind("<Button-1>", lambda _e: self.click())
-                canvas.bind("<Button-3>", lambda _e: self.stop())
+                canvas.bind("<ButtonPress-1>", self._press)
+                canvas.bind("<B1-Motion>", self._drag)
+                canvas.bind("<ButtonRelease-1>", self._release)
+                canvas.bind("<Button-3>", self._right_click)
                 x = root.winfo_screenwidth() - 110
                 y = root.winfo_screenheight() - 170
                 root.geometry(f"72x72+{max(0, x)}+{max(0, y)}")
@@ -350,7 +371,7 @@ class Orb:
                                      font=("Segoe UI", 20, "bold"))
             self._root.deiconify()
             self._root.lift()
-            self._root.update()
+            self._root.update_idletasks()
             self.available = True
             return True
         except Exception:
@@ -358,6 +379,38 @@ class Orb:
             self._gui_failed = True
             self.close()
             return False
+
+    # -- pointer handling (main thread only) --------------------------------
+    def _press(self, event) -> None:
+        self._drag_origin = (event.x_root, event.y_root,
+                             self._root.winfo_x(), self._root.winfo_y())
+        self._dragged = False
+
+    def _drag(self, event) -> None:
+        if self._drag_origin is None or self._root is None:
+            return
+        ox, oy, wx, wy = self._drag_origin
+        dx, dy = event.x_root - ox, event.y_root - oy
+        if abs(dx) + abs(dy) > 6:
+            self._dragged = True
+            self._root.geometry(f"+{wx + dx}+{wy + dy}")
+
+    def _release(self, _event) -> None:
+        was_drag = self._dragged
+        self._drag_origin = None
+        self._dragged = False
+        if not was_drag:
+            self.click()
+
+    def _right_click(self, event) -> None:
+        if self.menu_builder is not None and self._root is not None:
+            try:
+                menu = self.menu_builder(self._root)
+                menu.tk_popup(event.x_root, event.y_root)
+                return
+            except Exception:
+                pass
+        self.stop()
 
     def close(self) -> None:
         root, self._root, self._canvas = self._root, None, None

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -19,7 +20,9 @@ SYSTEM_PROMPT = f"""You are Winfall, a Windows screen agent. You see a screensho
 and a task. Reply with ONLY command lines, one per line, no explanations, no
 markdown. Coordinates are screenshot pixels. Available commands:
 {GRAMMAR_HELP}
-Use say for a short spoken update. End with done "summary" when the task is
+Use say for a short spoken update. To open an app or website use
+open "chrome" or open "https://example.com", then wait, look at the new
+screenshot, and continue. End with done "summary" when the task is
 complete. Never type passwords or one-time codes."""
 
 # vendor -> (base_url, key env var or None, default model)
@@ -30,7 +33,7 @@ VENDORS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai",
                "GEMINI_API_KEY", "gemini-2.0-flash"),
     "nvidia": ("https://integrate.api.nvidia.com/v1", "NVIDIA_API_KEY",
-               "meta/llama-3.2-90b-vision-instruct"),
+               "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     "ollama": ("http://localhost:11434/v1", None, "llama3.2-vision"),
     "lmstudio": ("http://localhost:1234/v1", None, "local-model"),
     "vllm": ("http://localhost:8000/v1", None, None),
@@ -80,10 +83,65 @@ def resolve_provider(spec: str | None = None, env=None) -> ProviderConfig:
     return ProviderConfig(vendor, model, base_url.rstrip("/"), key_env, api_key)
 
 
+class ProviderError(RuntimeError):
+    """Planner call failed; message is safe to speak/log (no key, no body).
+
+    ``status`` is the HTTP status when there was one, so the app can
+    open Settings for key/model problems (401/403/404/410).
+    """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def friendly_http_error(exc: urllib.error.HTTPError, config: ProviderConfig) -> ProviderError:
+    """Turn an HTTP failure into a clear, speakable message.
+
+    404/410 usually mean the model name is wrong or retired (providers
+    retire models; e.g. NVIDIA returns 410 Gone for EOL models).
+    """
+    code = exc.code
+    if code in (404, 410):
+        return ProviderError(
+            f"The model {config.model} was not found or has been retired "
+            f"({config.vendor} returned HTTP {code}). Open Settings and "
+            "pick another model.", status=code)
+    if code in (401, 403):
+        return ProviderError(
+            f"{config.vendor} rejected the API key (HTTP {code}): the key "
+            "may be wrong, expired, or without inference permission for "
+            f"model {config.model}. Open Settings to check the key, or "
+            "switch provider or model. Instant commands still work.",
+            status=code)
+    if code == 429:
+        return ProviderError(
+            f"{config.vendor} rate-limited the request (HTTP 429). "
+            "Wait a moment and try again.", status=code)
+    return ProviderError(
+        f"{config.vendor} planner request failed (HTTP {code}) "
+        f"for model {config.model}.", status=code)
+
+
+def _open(opener, request, timeout, config):
+    try:
+        return opener(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        raise friendly_http_error(exc, config) from None
+    except urllib.error.URLError as exc:
+        raise ProviderError(
+            f"Could not reach {config.vendor} ({exc.reason}). "
+            "Check your connection"
+            + (" and that the local server is running."
+               if config.key_env is None else ".")) from None
+
+
 class OpenAICompatProvider:
-    def __init__(self, config: ProviderConfig, timeout: float = 120.0) -> None:
+    def __init__(self, config: ProviderConfig, timeout: float = 120.0,
+                 opener=None) -> None:
         self.config = config
         self.timeout = timeout
+        self.opener = opener or urllib.request.urlopen
 
     def stream_commands(self, task: str, frame_b64: str | None = None,
                         history: list[str] | None = None,
@@ -123,7 +181,7 @@ class OpenAICompatProvider:
             method="POST",
         )
         buffer = ""
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+        with _open(self.opener, request, self.timeout, self.config) as response:
             for raw in response:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):
@@ -161,7 +219,7 @@ class OpenAICompatProvider:
                      **({"Authorization": f"Bearer {self.config.api_key}"}
                         if self.config.api_key else {})},
             method="POST")
-        with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+        with _open(self.opener, request, self.timeout, self.config) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data["choices"][0]["message"]["content"] or ""
 
@@ -214,7 +272,7 @@ class AnthropicProvider:
         request = self._request(task, frame_b64, history, elements_text,
                                  stream=True)
         buffer = ""
-        with self.opener(request, timeout=self.timeout) as response:
+        with _open(self.opener, request, self.timeout, self.config) as response:
             for raw in response:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):
@@ -248,7 +306,7 @@ class AnthropicProvider:
                      "x-api-key": self.config.api_key or "",
                      "anthropic-version": "2023-06-01"},
             method="POST")
-        with self.opener(request, timeout=self.timeout) as resp:
+        with _open(self.opener, request, self.timeout, self.config) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return "".join(block.get("text", "")
                        for block in data.get("content", [])
