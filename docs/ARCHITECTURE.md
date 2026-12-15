@@ -1,0 +1,53 @@
+# Architecture
+
+```
+voice / text ──► instant matcher ──hit──► safety gate ──► executor
+                      │ miss                                  ▲
+                      ▼                                       │
+              screen capture (change-gated)                   │
+                      │                                       │
+                      ▼                                       │
+              planner model (streamed, one command per line)──┘
+                      │
+              local decider (done? risky? addressed to me?) — offline rules
+```
+
+## Pieces
+
+| Module | Role |
+|---|---|
+| `commands.py` | The one-command-per-line grammar; parser + validation. Coordinates are screenshot pixels. |
+| `instant.py` | No-model fast path: scroll, tabs, zoom, press, click, type, open, again. |
+| `safety.py` | Modes (dry-run / guide / drive), risky-action confirmation, credential refusal. Every command passes here. |
+| `executor_windows.py` | `DryRunExecutor` (records) and `WindowsExecutor` (ctypes `SendInput`, unicode typing, cursor/screen queries). Imports safely off Windows. |
+| `capture.py` | Pillow `ImageGrab` screenshot, downscaled to 1280px wide JPEG; SHA-256 change gate so unchanged frames are not resent. |
+| `providers.py` | Any-model planner over OpenAI-compatible chat completions via `urllib`. SSE streaming; each complete command line is dispatched as it arrives. `FakeProvider` for demo/tests. |
+| `decider.py` | Offline heuristic answers to typed yes/no questions, so the big model only plans. |
+| `voice.py` | Optional SpeechRecognition input; spoken replies via Windows SAPI (PowerShell). |
+| `overlay.py` | Guide-mode marker: transparent topmost tkinter circle + label, auto-dismiss. |
+| `agent.py` | The loop: instant first, else capture → planner stream → parse → gate → executor. JSONL run log with capture/inference/dispatch timings; Esc-twice stop on Windows. |
+| `cli.py` | `doctor`, `demo`, `run`, `replay`. Dry-run by default; drive needs `--live` + typed confirmation. |
+
+## Design choices
+
+- **Stdlib-first core.** Zero required dependencies; Pillow and
+  SpeechRecognition are optional extras. Windows input is raw `SendInput`
+  through ctypes, so there is no pyautogui-style dependency to break.
+- **Text command lines, not tool calls.** Any model that can write lines can
+  drive Winfall, including small local models through Ollama. Lines are
+  validated by the parser and gated by safety before execution.
+- **Screenshot pixels in, screen pixels out.** The planner sees a 1280px-wide
+  frame; the agent sets `executor.scale` so clicks land correctly on
+  high-DPI displays.
+- **Proof over claims.** Every action logs capture/inference/dispatch
+  milliseconds to `runs/*.jsonl`; `winfall replay runs/` prints the table.
+
+## Roadmap
+
+- UI Automation element table (act on `#N` elements instead of pixels) and a
+  background mode that works inside one app while your pointer stays put.
+- MCP server so other agents (Codex, Claude Code, Cursor) can observe and act
+  through the same safety gate.
+- Push-to-talk hotkey + on-screen companion overlay for drive mode.
+- Private mode: capture only one app's window, mask everything else.
+- Packaged Windows installer (no Python needed).

@@ -1,0 +1,197 @@
+"""Agent loop: instant fast path, else capture -> planner -> safety -> executor."""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from .capture import ChangeGate
+from .commands import Command, CommandError, parse_command
+from .instant import InstantMatcher
+from .safety import Mode, SafetyGate
+
+
+@dataclass
+class RunResult:
+    task: str
+    executed: list[Command] = field(default_factory=list)
+    blocked: list[tuple[Command, str]] = field(default_factory=list)
+    summary: str = ""
+    turns: int = 0
+    log_path: Path | None = None
+    instant: bool = False
+
+
+class Agent:
+    def __init__(self, provider=None, executor=None, gate: SafetyGate | None = None,
+                 capture_fn=None, max_turns: int = 10, log_dir="runs",
+                 voice_enabled: bool = False, speak_fn=None, point_fn=None,
+                 print_fn=print) -> None:
+        from .executor_windows import DryRunExecutor
+
+        self.provider = provider
+        self.executor = executor or DryRunExecutor()
+        self.gate = gate or SafetyGate(Mode.DRY_RUN)
+        self.capture_fn = capture_fn
+        self.max_turns = max_turns
+        self.log_dir = Path(log_dir) if log_dir else None
+        self.voice_enabled = voice_enabled
+        self.speak_fn = speak_fn
+        self.point_fn = point_fn
+        self.print = print_fn
+        self.instant = InstantMatcher()
+        self._stop = threading.Event()
+        self._change_gate = ChangeGate()
+
+    # -- stop handling --
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _watch_escape_twice(self) -> None:
+        """Windows only: Esc twice within a second stops the run."""
+        if sys.platform != "win32":
+            return
+        import ctypes
+
+        get_state = ctypes.windll.user32.GetAsyncKeyState
+        last_press = 0.0
+        was_down = False
+        while not self._stop.is_set():
+            down = bool(get_state(0x1B) & 0x8000)
+            if down and not was_down:
+                now = time.monotonic()
+                if now - last_press <= 1.0:
+                    self._stop.set()
+                    return
+                last_press = now
+            was_down = down
+            time.sleep(0.03)
+
+    # -- logging --
+    def _open_log(self) -> Path | None:
+        if self.log_dir is None:
+            return None
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        return self.log_dir / f"run-{stamp}.jsonl"
+
+    def _log(self, path, entry: dict) -> None:
+        if path is None:
+            return
+        entry = {"ts": datetime.now().isoformat(timespec="milliseconds"), **entry}
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry) + "\n")
+
+    # -- one command through the gate --
+    def _dispatch(self, command: Command, task: str, result: RunResult,
+                  log_path, timings: dict) -> bool:
+        """Returns True when the task is finished (done command)."""
+        started = time.perf_counter()
+        decision = self.gate.check(command, task)
+        if not decision.allowed:
+            result.blocked.append((command, decision.reason))
+            self.print(f"  blocked: {command} ({decision.reason})")
+            self._log(log_path, {"task": task, "command": str(command),
+                                 "allowed": False, "reason": decision.reason,
+                                 **timings, "dispatch_ms": 0})
+            return False
+        note = ""
+        if command.verb == "say":
+            self.print(f"  say: {command.text}")
+            if self.voice_enabled and self.speak_fn:
+                self.speak_fn(command.text or "")
+        elif command.verb == "point":
+            x, y = command.args
+            self.print(f"  point: ({x}, {y}) {command.text}")
+            if self.point_fn:
+                self.point_fn(x, y, command.text or "")
+        elif command.verb == "done":
+            result.summary = command.text or ""
+            self.print(f"  done: {result.summary}")
+        else:
+            note = self.executor.execute(command)
+            self.print(f"  {note}")
+        result.executed.append(command)
+        dispatch_ms = round((time.perf_counter() - started) * 1000, 2)
+        self._log(log_path, {"task": task, "command": str(command),
+                             "allowed": True, "reason": decision.reason,
+                             "simulated": decision.simulated,
+                             **timings, "dispatch_ms": dispatch_ms})
+        return command.verb == "done"
+
+    def run(self, task: str) -> RunResult:
+        result = RunResult(task=task)
+        log_path = self._open_log()
+        result.log_path = log_path
+        watcher = threading.Thread(target=self._watch_escape_twice, daemon=True)
+        watcher.start()
+        try:
+            instant = self.instant.match(task)
+            if instant is not None:
+                result.instant = True
+                result.turns = 1
+                self.print(f"instant (no model): {instant}")
+                self._dispatch(instant, task, result, log_path,
+                               {"capture_ms": 0, "inference_ms": 0})
+                result.summary = result.summary or "instant command handled"
+                return result
+
+            if self.provider is None:
+                raise RuntimeError(
+                    "This task needs a planner model. Set a provider key "
+                    "(e.g. OPENROUTER_API_KEY) or use --provider ollama:<model> "
+                    "for a local model. Instant commands need neither.")
+
+            history: list[str] = []
+            for turn in range(1, self.max_turns + 1):
+                if self._stop.is_set():
+                    result.summary = "stopped by user (Esc twice)"
+                    break
+                result.turns = turn
+                capture_ms, frame_b64 = 0.0, None
+                if self.capture_fn is not None:
+                    started = time.perf_counter()
+                    frame = self.capture_fn()
+                    capture_ms = round((time.perf_counter() - started) * 1000, 2)
+                    if hasattr(self.executor, "scale"):
+                        self.executor.scale = frame.scale
+                    if self._change_gate.should_send(frame):
+                        frame_b64 = frame.base64
+                    else:
+                        self.print("  (screen unchanged; frame not resent)")
+                stream_started = time.perf_counter()
+                finished = False
+                for line in self.provider.stream_commands(task, frame_b64, history):
+                    if self._stop.is_set():
+                        result.summary = "stopped by user (Esc twice)"
+                        finished = True
+                        break
+                    inference_ms = round(
+                        (time.perf_counter() - stream_started) * 1000, 2)
+                    try:
+                        command = parse_command(line)
+                    except CommandError as exc:
+                        self.print(f"  skipped invalid planner line {line!r}: {exc}")
+                        self._log(log_path, {"task": task, "command": line,
+                                             "allowed": False, "reason": str(exc),
+                                             "capture_ms": capture_ms,
+                                             "inference_ms": inference_ms,
+                                             "dispatch_ms": 0})
+                        continue
+                    history.append(str(command))
+                    if self._dispatch(command, task, result, log_path,
+                                      {"capture_ms": capture_ms,
+                                       "inference_ms": inference_ms}):
+                        finished = True
+                        break
+                if finished:
+                    break
+            else:
+                result.summary = result.summary or f"stopped after {self.max_turns} turns"
+            return result
+        finally:
+            self._stop.set()

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "winfall"
+version = "0.1.0"
+description = "Talk, it clicks — voice + screen agent for Windows that works with any model"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "Prabhash Nandan" }]
+keywords = ["ai-agent", "computer-use", "voice-assistant", "windows", "automation"]
+dependencies = []
+
+[project.optional-dependencies]
+capture = ["Pillow>=10"]
+voice = ["SpeechRecognition>=3.10"]
+
+[project.scripts]
+winfall = "winfall.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/PrabhashNandan78/winfall"
+
+[tool.setuptools.packages.find]
+where = ["src"]
