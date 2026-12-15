@@ -12,7 +12,7 @@ from pathlib import Path
 from .capture import ChangeGate
 from .commands import Command, CommandError, parse_command
 from .instant import InstantMatcher
-from .safety import Mode, SafetyGate
+from .safety import Mode, SafetyGate, is_order_action
 
 
 @dataclass
@@ -30,7 +30,8 @@ class Agent:
     def __init__(self, provider=None, executor=None, gate: SafetyGate | None = None,
                  capture_fn=None, max_turns: int = 10, log_dir="runs",
                  voice_enabled: bool = False, speak_fn=None, point_fn=None,
-                 print_fn=print) -> None:
+                 print_fn=print, trading_assistant=None,
+                 trading_confirm=None) -> None:
         from .executor_windows import DryRunExecutor
 
         self.provider = provider
@@ -43,6 +44,8 @@ class Agent:
         self.speak_fn = speak_fn
         self.point_fn = point_fn
         self.print = print_fn
+        self.trading_assistant = trading_assistant
+        self.trading_confirm = trading_confirm
         self.instant = InstantMatcher()
         self._stop = threading.Event()
         self._change_gate = ChangeGate()
@@ -130,6 +133,33 @@ class Agent:
         watcher = threading.Thread(target=self._watch_escape_twice, daemon=True)
         watcher.start()
         try:
+            # Trading profile first: stack/settings/journal commands are
+            # instant (no model), and order actions are refused outright.
+            if self.trading_assistant is not None:
+                response = self.trading_assistant.handle(
+                    task, confirm=self.trading_confirm)
+                if response is not None:
+                    result.instant = True
+                    result.turns = 1
+                    result.summary = response.text
+                    self.print(response.text)
+                    if self.voice_enabled and self.speak_fn:
+                        self.speak_fn(response.text)
+                    self._log(log_path, {"task": task, "command": "trading",
+                                         "allowed": True,
+                                         "reason": "trading instant command",
+                                         "capture_ms": 0, "inference_ms": 0,
+                                         "dispatch_ms": 0})
+                    return result
+            elif getattr(self.gate, "trading", False) and is_order_action(task):
+                result.instant = True
+                result.turns = 1
+                result.summary = ("Refused: Winfall never places, modifies or "
+                                  "closes trades; that is always your own "
+                                  "action.")
+                self.print(result.summary)
+                return result
+
             instant = self.instant.match(task)
             if instant is not None:
                 result.instant = True
@@ -153,7 +183,12 @@ class Agent:
                     break
                 result.turns = turn
                 capture_ms, frame_b64 = 0.0, None
-                if self.capture_fn is not None:
+                capture_decision = self.gate.capture_decision()
+                if not capture_decision.allowed:
+                    # Broker/executor window in front: no screenshot leaves
+                    # the machine; the planner works blind or not at all.
+                    self.print(f"  {capture_decision.reason}")
+                elif self.capture_fn is not None:
                     started = time.perf_counter()
                     frame = self.capture_fn()
                     capture_ms = round((time.perf_counter() - started) * 1000, 2)

@@ -6,7 +6,7 @@ Say or type what you want. Winfall looks at your screen, plans one command per
 line, passes every command through a safety gate, and acts — or, by default,
 only shows you what it *would* do.
 
-> **Status: alpha (v0.1.0).** The logic (grammar, instant commands, safety
+> **Status: alpha (v0.2.0).** The logic (grammar, instant commands, safety
 > gate, planner streaming, agent loop) is developed and unit-tested on Linux.
 > The Windows input/capture paths (`SendInput`, `ImageGrab`, SAPI, overlay)
 > are written against the Windows APIs but still need their first verified
@@ -32,6 +32,13 @@ only shows you what it *would* do.
   milliseconds to `runs/*.jsonl`; `winfall replay runs/` prints the table.
 - **Voice (optional).** Microphone input via SpeechRecognition; spoken replies
   via Windows SAPI, no key needed.
+- **Trading profile.** Nandan-style stack control merged in: "start
+  everything", connection report, morning brief, risk settings with hard
+  ceilings and confirm-before-apply, journal/paper score — all instant, no
+  model. Hard rules: Winfall **never places or closes trades**, broker
+  windows are guide-only (no drive input, no screenshots), reconnect is
+  always your click, bridges are never closed. See
+  [docs/TRADING.md](docs/TRADING.md).
 
 ## Install (Windows)
 
@@ -82,6 +89,15 @@ Voice:
 
 ```powershell
 winfall run --voice            # speak the task; replies are spoken back
+```
+
+Trading profile (copy `winfall.example.toml` to `winfall.toml` first):
+
+```powershell
+winfall trading status                                   # connection report
+winfall run --profile trading --text "start everything"  # dry-run plan
+winfall run --profile trading --text "set risk to 50"    # confirm to apply
+winfall trading brief                                    # morning brief
 ```
 
 ## Modes
