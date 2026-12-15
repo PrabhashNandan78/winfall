@@ -154,3 +154,216 @@ class Companion:
         """Destroy the pill window if one exists. Safe to call anytime."""
         self._destroy()
         self.available = False
+
+
+# --- Annotations (Skydive-style drawings) ---------------------------------
+# circle / arrow / box / note commands draw on a transparent topmost
+# canvas in the configured colour. State is tracked in memory first so
+# headless callers and tests can verify what would be drawn.
+
+from dataclasses import dataclass, field as _field
+
+
+@dataclass
+class Annotation:
+    kind: str                      # circle | arrow | box | note | point
+    coords: tuple
+    text: str = ""
+    color: str = "#ff3355"
+
+
+@dataclass
+class AnnotationState:
+    color: str = "#ff3355"
+    annotations: list = _field(default_factory=list)
+    text_reply: str = ""
+
+    def add(self, annotation: Annotation) -> Annotation:
+        self.annotations.append(annotation)
+        return annotation
+
+    def clear(self) -> None:
+        self.annotations.clear()
+        self.text_reply = ""
+
+
+def annotation_from_command(command, color: str = "#ff3355") -> Annotation:
+    if command.verb not in ("circle", "arrow", "box", "note", "point"):
+        raise ValueError(f"{command.verb} is not an annotation command")
+    return Annotation(command.verb, tuple(command.args),
+                      command.text or "", color)
+
+
+def show_annotation(annotation: Annotation, duration_ms: int = 3500,
+                    state: AnnotationState | None = None) -> bool:
+    """Draw one annotation; records into ``state`` even when headless."""
+    if state is not None:
+        state.add(annotation)
+    try:
+        import tkinter as tk
+    except ImportError:
+        return False
+    try:
+        root = tk.Tk()
+    except Exception:
+        return False
+    try:
+        width, height = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        try:
+            root.attributes("-transparentcolor", "magenta")
+            background = "magenta"
+        except tk.TclError:
+            background = "black"
+        root.geometry(f"{width}x{height}+0+0")
+        canvas = tk.Canvas(root, width=width, height=height,
+                           bg=background, highlightthickness=0)
+        canvas.pack()
+        c, a = annotation.color, annotation.coords
+        if annotation.kind == "circle":
+            x, y, r = a
+            canvas.create_oval(x - r, y - r, x + r, y + r, outline=c, width=4)
+        elif annotation.kind == "arrow":
+            canvas.create_line(*a, fill=c, width=4, arrow=tk.LAST,
+                               arrowshape=(18, 22, 8))
+        elif annotation.kind == "box":
+            canvas.create_rectangle(*a, outline=c, width=4)
+        elif annotation.kind in ("note", "point"):
+            x, y = a
+            canvas.create_oval(x - 6, y - 6, x + 6, y + 6, fill=c, outline="")
+            if annotation.text:
+                canvas.create_text(x + 14, y, text=annotation.text,
+                                   anchor="w", fill=c,
+                                   font=("Segoe UI", 13, "bold"))
+        root.after(duration_ms, root.destroy)
+        root.mainloop()
+        return True
+    except Exception:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+        return False
+
+
+def show_text_reply(text: str, duration_ms: int = 5000,
+                    color: str = "#2563eb",
+                    state: AnnotationState | None = None) -> bool:
+    """On-screen reply bubble (alternative to spoken replies)."""
+    if state is not None:
+        state.text_reply = text
+    try:
+        import tkinter as tk
+    except ImportError:
+        return False
+    try:
+        root = tk.Tk()
+    except Exception:
+        return False
+    try:
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        label = tk.Label(root, text=text, bg=color, fg="#ffffff",
+                         font=("Segoe UI", 12, "bold"), padx=16, pady=10,
+                         wraplength=520, justify="left")
+        label.pack()
+        root.update_idletasks()
+        x = max(0, (root.winfo_screenwidth() - root.winfo_reqwidth()) // 2)
+        y = max(0, root.winfo_screenheight() - root.winfo_reqheight() - 110)
+        root.geometry(f"+{x}+{y}")
+        root.after(duration_ms, root.destroy)
+        root.mainloop()
+        return True
+    except Exception:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+        return False
+
+
+class Orb:
+    """Floating companion orb: click to talk/stop, colour shows state.
+
+    Headless-safe like Companion: state/click logic works without a
+    display; ``on_click`` is invoked on orb clicks (and by tests).
+    """
+
+    def __init__(self, on_click=None, on_stop=None, color: str = "#2563eb",
+                 enabled: bool = True) -> None:
+        self.on_click = on_click
+        self.on_stop = on_stop
+        self.color = color
+        self.enabled = enabled
+        self.state = "idle"
+        self.label = ""
+        self.available = False
+        self._root = None
+        self._canvas = None
+        self._gui_failed = False
+
+    def click(self) -> None:
+        """Orb click toggles talk/stop via the host callback."""
+        if self.on_click is not None:
+            self.on_click()
+
+    def stop(self) -> None:
+        if self.on_stop is not None:
+            self.on_stop()
+        self.set_state("paused", "stopped")
+
+    def set_state(self, state: str, label: str = "") -> bool:
+        if state not in COMPANION_STATES:
+            raise ValueError(f"unknown companion state {state!r}")
+        self.state, self.label = state, label
+        if not self.enabled or self._gui_failed:
+            return False
+        return self._show()
+
+    def _show(self) -> bool:
+        try:
+            import tkinter as tk
+            if self._root is None:
+                root = tk.Tk()
+                root.overrideredirect(True)
+                root.attributes("-topmost", True)
+                try:
+                    root.attributes("-transparentcolor", "magenta")
+                    background = "magenta"
+                except tk.TclError:
+                    background = "black"
+                canvas = tk.Canvas(root, width=72, height=72, bg=background,
+                                   highlightthickness=0)
+                canvas.pack()
+                canvas.bind("<Button-1>", lambda _e: self.click())
+                canvas.bind("<Button-3>", lambda _e: self.stop())
+                x = root.winfo_screenwidth() - 110
+                y = root.winfo_screenheight() - 170
+                root.geometry(f"72x72+{max(0, x)}+{max(0, y)}")
+                self._root, self._canvas = root, canvas
+            background, _fg = _COMPANION_COLORS[self.state]
+            fill = self.color if self.state == "idle" else background
+            self._canvas.delete("all")
+            self._canvas.create_oval(6, 6, 66, 66, fill=fill, outline="")
+            self._canvas.create_text(36, 36, text="W", fill="#ffffff",
+                                     font=("Segoe UI", 20, "bold"))
+            self._root.deiconify()
+            self._root.lift()
+            self._root.update()
+            self.available = True
+            return True
+        except Exception:
+            self.available = False
+            self._gui_failed = True
+            self.close()
+            return False
+
+    def close(self) -> None:
+        root, self._root, self._canvas = self._root, None, None
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+        self.available = False

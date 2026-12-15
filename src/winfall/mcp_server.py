@@ -32,10 +32,10 @@ from . import __version__
 from .agent import Agent
 from .capture import CaptureUnavailable, capture_screen
 from .commands import CommandError, parse_command
-from .decider import LocalDecider
+from .decider import LocalDecider, ModelDecider
 from .executor_windows import DryRunExecutor, WindowsExecutor
 from .overlay import show_point
-from .providers import FakeProvider, OpenAICompatProvider, resolve_provider
+from .providers import FakeProvider, make_provider, resolve_provider
 from .safety import (
     DEFAULT_BROKER_PATTERNS,
     Mode,
@@ -205,7 +205,8 @@ class WinfallMCPServer:
                  foreground_title_fn=None, executor_factory=None,
                  trading_assistant=None, point_fn=None, log_dir=None,
                  print_fn=lambda *a: None, provider_factory=None,
-                 elements_fn=None) -> None:
+                 elements_fn=None, decider_spec: str = "local",
+                 private_target: str = "") -> None:
         if profile not in ("default", "trading"):
             raise ValueError(
                 f"unknown profile {profile!r}; choose 'default' or 'trading'")
@@ -220,7 +221,8 @@ class WinfallMCPServer:
         self.point_fn = point_fn
         self.log_dir = log_dir
         self.print_fn = print_fn
-        self._decider = LocalDecider()
+        self._decider = ModelDecider(decider_spec)
+        self.private_target = private_target
         self._lock = threading.Lock()
         self._mode = Mode.DRY_RUN
         self._tasks: dict[str, dict] = {}
@@ -425,7 +427,7 @@ class WinfallMCPServer:
         if not config.has_key:
             return None, (f"no API key ({config.key_env} is not set); "
                           "instant/trading commands still work")
-        return OpenAICompatProvider(config), None
+        return make_provider(spec or self.provider_spec), None
 
     def _agent_capture_fn(self):
         if self.capture_fn is not None:
@@ -484,7 +486,13 @@ class WinfallMCPServer:
                 "refused: broker/executor window in foreground; "
                 "no screenshot taken")
         else:
-            capture = self.capture_fn or capture_screen
+            capture = self.capture_fn
+            if capture is None and self.private_target:
+                from .capture import capture_window
+                target = self.private_target
+                capture = lambda: capture_window(target)  # noqa: E731
+                payload["private_target"] = target
+            capture = capture or capture_screen
             try:
                 frame = capture()
                 data = frame.base64
@@ -798,3 +806,70 @@ class WinfallMCPServer:
                 f"point failed: {type(exc).__name__}: {exc}", is_error=True)
         return _json_result({**coords, "label": label,
                              "shown": True if shown is None else bool(shown)})
+
+
+# --- HTTP transport ---------------------------------------------------------
+# Same tools/gate as stdio, for clients that speak MCP over HTTP.
+# Bearer token required (WINFALL_MCP_TOKEN); localhost bind enforced
+# unless allow_remote; reserved ports 8766/8877 refused.
+
+import hmac as _hmac
+import os as _os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def serve_http(server: WinfallMCPServer, bind: str = "127.0.0.1:8770",
+               token: str | None = None, allow_remote: bool = False,
+               env=None):
+    """Run the MCP HTTP transport. Returns the HTTPServer (blocking
+    serve_forever is the caller's choice, so tests can run it threaded)."""
+    from .brain_server import parse_bind
+    env = _os.environ if env is None else env
+    token = token or env.get("WINFALL_MCP_TOKEN") or ""
+    if not token:
+        raise ValueError(
+            "MCP HTTP needs a bearer token: set WINFALL_MCP_TOKEN "
+            "(refusing to serve unauthenticated control)")
+    host, port = parse_bind(bind, allow_remote=allow_remote)
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):  # keep stdout/stderr clean
+            pass
+
+        def _reply(self, status, payload):
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            supplied = self.headers.get("Authorization", "")
+            if not _hmac.compare_digest(supplied, f"Bearer {token}"):
+                self._reply(401, {"error": "unauthorized: bearer token "
+                                           "required"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            raw = self.rfile.read(length) if length > 0 else b""
+            try:
+                message = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                self._reply(400, {"jsonrpc": "2.0", "id": None, "error": {
+                    "code": -32700, "message": "Parse error"}})
+                return
+            response = server.handle_message(message)
+            if response is None:  # notification
+                self._reply(202, {"ok": True})
+            else:
+                self._reply(200, response)
+
+        def do_GET(self):
+            self._reply(405, {"error": "POST JSON-RPC to this endpoint"})
+
+    return ThreadingHTTPServer((host, port), Handler)

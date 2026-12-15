@@ -32,7 +32,8 @@ class Agent:
                  voice_enabled: bool = False, speak_fn=None, point_fn=None,
                  print_fn=print, trading_assistant=None,
                  trading_confirm=None, element_table_fn=None,
-                 on_state=None) -> None:
+                 on_state=None, annotation_fn=None, text_reply_fn=None,
+                 takeover=None) -> None:
         from .executor_windows import DryRunExecutor
 
         self.provider = provider
@@ -51,6 +52,9 @@ class Agent:
         self.element_table_fn = element_table_fn
         # Companion hook: on_state(state, label) — thinking/working/done/…
         self.on_state = on_state
+        self.annotation_fn = annotation_fn
+        self.text_reply_fn = text_reply_fn
+        self.takeover = takeover
         self.instant = InstantMatcher()
         self._stop = threading.Event()
         self._change_gate = ChangeGate()
@@ -130,8 +134,14 @@ class Agent:
         note = ""
         if command.verb == "say":
             self.print(f"  say: {command.text}")
-            if self.voice_enabled and self.speak_fn:
+            if self.text_reply_fn is not None:
+                self.text_reply_fn(command.text or "")
+            elif self.voice_enabled and self.speak_fn:
                 self.speak_fn(command.text or "")
+        elif command.verb in ("circle", "arrow", "box", "note"):
+            self.print(f"  {command.verb}: {command.args} {command.text or ''}")
+            if self.annotation_fn is not None:
+                self.annotation_fn(command)
         elif command.verb == "point":
             x, y = command.args
             self.print(f"  point: ({x}, {y}) {command.text}")
@@ -159,6 +169,13 @@ class Agent:
         result.log_path = log_path
         watcher = threading.Thread(target=self._watch_escape_twice, daemon=True)
         watcher.start()
+        if self.takeover is not None and self.gate.mode is Mode.DRIVE:
+            def _on_takeover(reason):
+                self.print(f"  takeover: {reason}; stopping")
+                self._stop.set()
+            threading.Thread(target=self.takeover.watch,
+                             args=(self._stop, _on_takeover),
+                             daemon=True).start()
         try:
             # Trading profile first: stack/settings/journal commands are
             # instant (no model), and order actions are refused outright.
@@ -206,7 +223,7 @@ class Agent:
             history: list[str] = []
             for turn in range(1, self.max_turns + 1):
                 if self._stop.is_set():
-                    result.summary = "stopped by user (Esc twice)"
+                    result.summary = "stopped by user (Esc twice / takeover / stop)"
                     break
                 result.turns = turn
                 capture_ms, frame_b64 = 0.0, None
@@ -238,7 +255,7 @@ class Agent:
                         task, frame_b64, history)
                 for line in stream:
                     if self._stop.is_set():
-                        result.summary = "stopped by user (Esc twice)"
+                        result.summary = "stopped by user (Esc twice / takeover / stop)"
                         finished = True
                         break
                     inference_ms = round(

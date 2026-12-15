@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "winfall"
-version = "0.3.0"
+version = "0.4.0"
 description = "The open-source Skydive alternative for Windows. Talk, it clicks — voice + screen agent that works with any model"
 readme = "README.md"
 license = { text = "MIT" }
@@ -17,6 +17,10 @@ dependencies = []
 capture = ["Pillow>=10"]
 voice = ["SpeechRecognition>=3.10"]
 background = ["uiautomation>=2.0"]
+app = ["pystray>=0.19", "Pillow>=10"]
+live = ["websockets>=12"]
+all = ["Pillow>=10", "SpeechRecognition>=3.10", "uiautomation>=2.0",
+       "pystray>=0.19"]
 
 [project.scripts]
 winfall = "winfall.cli:main"

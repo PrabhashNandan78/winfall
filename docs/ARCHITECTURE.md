@@ -29,7 +29,11 @@ voice / text / MCP ──► instant matcher ──hit──► safety gate ─�
 | `voice.py` | Optional SpeechRecognition input; spoken replies via Windows SAPI (PowerShell). |
 | `overlay.py` | Guide-mode marker (transparent topmost circle + label) and the companion pill (idle/listening/thinking/working/paused/done/error), headless-safe. |
 | `agent.py` | The loop: instant first, else capture → planner stream → parse → gate → executor. JSONL run log with capture/inference/dispatch timings; Esc-twice stop on Windows. |
-| `cli.py` | `doctor`, `demo`, `run`, `replay`, `trading`, `mcp`, `talk`. Dry-run by default; drive/background need `--live` + typed confirmation. |
+| `cli.py` | `doctor`, `demo`, `run`, `replay`, `trading`, `mcp`, `talk`, `app`, `live`, `brain`. Dry-run by default; drive/background need `--live` + typed confirmation. |
+| `settings.py` / `app.py` | Persisted app settings (background default, drive toggle off, cursor speed, colours, private target) + tray app: floating orb, Settings window, Esc-twice. Logic headless-testable; pystray/tkinter are lazy shells. |
+| `live.py` | Live preview: realtime session over injectable transport; change+rate-gated frames, tool calls → grammar → gate, barge-in cancels pending. |
+| `brain_server.py` / `wsproto.py` | WebSocket remote/headless control (token auth, localhost default) over a stdlib RFC 6455 implementation; same gate via MCP tools. |
+| `takeover.py` | Human mouse/keyboard takeover detection for drive mode (injectable input state). |
 
 ## Design choices
 
@@ -42,12 +46,10 @@ voice / text / MCP ──► instant matcher ──hit──► safety gate ─�
   validated by the parser and gated by safety before execution.
 - **Screenshot pixels in, screen pixels out.** The planner sees a 1280px-wide
   frame; the agent sets `executor.scale` so clicks land correctly on
-  high-DPI displays.
+  high-DPI displays. Multi-monitor virtual screen and per-monitor DPI
+  scales live in `capture.py`; private mode crops to one window.
 - **Proof over claims.** Every action logs capture/inference/dispatch
   milliseconds to `runs/*.jsonl`; `winfall replay runs/` prints the table.
 
-## Roadmap
-
-- Live mode: always-on voice + screen with a realtime model.
-- Private mode: capture only one app's window, mask everything else.
-- Packaged Windows installer (no Python needed).
+Parity status vs Freefall/Skydive: [PARITY.md](PARITY.md).
+Install routes (pipx/uv/exe): [INSTALL.md](INSTALL.md).

@@ -20,11 +20,14 @@ IS_WINDOWS = sys.platform == "win32"
 class DryRunExecutor:
     """Records commands instead of performing them. Used by dry-run/guide/tests."""
 
-    def __init__(self, screen_size=(1920, 1080), cursor=(960, 540)) -> None:
+    def __init__(self, screen_size=(1920, 1080), cursor=(960, 540),
+                 cursor_speed: str = "default") -> None:
         self.commands: list[Command] = []
         self._screen_size = screen_size
         self._cursor = cursor
         self.scale = 1.0
+        self.cursor_speed = cursor_speed
+        self.annotations: list = []
 
     def screen_size(self):
         return self._screen_size
@@ -34,7 +37,34 @@ class DryRunExecutor:
 
     def execute(self, command: Command) -> str:
         self.commands.append(command)
+        if command.verb in ("circle", "arrow", "box", "note", "point"):
+            from .overlay import annotation_from_command
+            self.annotations.append(annotation_from_command(command))
+        if command.verb in ("move", "click", "double"):
+            self._cursor = (command.args[0], command.args[1])
         return f"dry-run: would {command}"
+
+
+def cursor_path(start, end, px_per_second, fps: int = 60):
+    """Intermediate cursor points for a smooth move at a set speed.
+
+    Returns [] for instant movement (px_per_second None/<=0) or a
+    zero-length move. Ease-in-out so the pointer accelerates gently,
+    like a hand. Pure function: unit-tested without a display.
+    """
+    if not px_per_second or px_per_second <= 0:
+        return []
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    distance = (dx * dx + dy * dy) ** 0.5
+    if distance < 2:
+        return []
+    steps = max(2, min(240, round(distance / px_per_second * fps)))
+    points = []
+    for i in range(1, steps):
+        t = i / steps
+        eased = t * t * (3 - 2 * t)  # smoothstep
+        points.append((start[0] + dx * eased, start[1] + dy * eased))
+    return points
 
 
 # --- Windows implementation -------------------------------------------------
@@ -59,7 +89,11 @@ _UNICODE = 0x0004
 class WindowsExecutor:
     """Real mouse/keyboard input via SendInput. Windows only."""
 
-    def __init__(self) -> None:
+    def __init__(self, cursor_speed: str = "default",
+                 takeover=None, sleep=time.sleep) -> None:
+        self.cursor_speed = cursor_speed
+        self.takeover = takeover  # TakeoverMonitor or None
+        self._sleep = sleep
         if not IS_WINDOWS:
             raise RuntimeError(
                 "WindowsExecutor needs Windows; on this platform use "
@@ -108,7 +142,21 @@ class WindowsExecutor:
         self._send(inp)
 
     def _move(self, x, y):
-        self._user32.SetCursorPos(int(x * self.scale), int(y * self.scale))
+        from .settings import CURSOR_SPEED_PX_S
+        target = (x * self.scale, y * self.scale)
+        speed = CURSOR_SPEED_PX_S.get(self.cursor_speed)
+        if speed:
+            start = self.cursor_position()
+            for px, py in cursor_path(start, target, speed):
+                if self.takeover is not None:
+                    self.takeover.check_or_raise()
+                self._user32.SetCursorPos(int(px), int(py))
+                if self.takeover is not None:
+                    self.takeover.expect_cursor(px, py)
+                self._sleep(1 / 60)
+        self._user32.SetCursorPos(int(target[0]), int(target[1]))
+        if self.takeover is not None:
+            self.takeover.expect_cursor(*target)
 
     def screen_size(self):
         return (self._user32.GetSystemMetrics(0), self._user32.GetSystemMetrics(1))
@@ -150,6 +198,10 @@ class WindowsExecutor:
     # -- command dispatch --
     def execute(self, command: Command) -> str:
         verb, args = command.verb, command.args
+        if self.takeover is not None and verb not in (
+                "say", "point", "done", "circle", "arrow", "box", "note",
+                "wait"):
+            self.takeover.check_or_raise()
         if verb == "move":
             self._move(*args)
         elif verb == "click":
@@ -193,8 +245,9 @@ class WindowsExecutor:
             raise ValueError(
                 f"{verb} needs background mode (UI Automation); "
                 "drive mode uses pixel coordinates")
-        elif verb in ("say", "point", "done"):
-            return f"{verb}: {command.text}"
+        elif verb in ("say", "point", "done", "circle", "arrow", "box",
+                      "note"):
+            return f"{verb}: {command.text or command.args}"
         else:  # pragma: no cover - parser prevents this
             raise ValueError(f"executor does not know verb {verb!r}")
         return f"did {command}"
