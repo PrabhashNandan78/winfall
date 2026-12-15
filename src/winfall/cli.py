@@ -67,6 +67,25 @@ def cmd_doctor(args) -> int:
               f"({'ready' if config.has_key else 'key missing'})")
     except ValueError as exc:
         print(f"selected provider: invalid ({exc})")
+    print("app (orb + Settings):")
+    try:
+        from . import keystore
+        from .settings import default_settings_path, load_settings
+        settings_path = default_settings_path()
+        app_settings = load_settings(settings_path)
+        status = keystore.key_status(app_settings, settings_path)
+        print(f"  settings file: {settings_path} "
+              f"({'exists' if settings_path.exists() else 'not created yet'})")
+        print(f"  provider     : {status.describe()}")
+        print(f"  mode         : {app_settings.mode} "
+              f"(effective {app_settings.effective_mode().value}; "
+              f"drive_enabled={app_settings.drive_enabled})")
+        print(f"  env file     : {app_settings.env_file or 'not set'}")
+        if keystore.needs_first_run(app_settings, settings_path):
+            print("  first run    : no key yet — `winfall app` will open "
+                  "Settings and ask")
+    except Exception as exc:
+        print(f"  settings     : error ({exc})")
     if sys.platform != "win32":
         print("note: real input/capture need Windows; dry-run, demo and guide "
               "logic work anywhere.")
@@ -263,6 +282,9 @@ def cmd_run(args) -> int:
         print(f"blocked commands: {len(result.blocked)}")
     if result.log_path:
         print(f"log: {result.log_path}")
+    if getattr(result, "error", ""):
+        print(f"error: {result.error}", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -613,7 +635,7 @@ def build_parser() -> argparse.ArgumentParser:
                      default="default")
     run.add_argument("--text-replies", action="store_true",
                      help="on-screen text reply bubble instead of voice")
-    run.add_argument("--max-turns", type=int, default=10)
+    run.add_argument("--max-turns", type=int, default=25)
     run.add_argument("--profile", choices=["default", "trading"],
                      default="default",
                      help="trading: Nandan-style stack/settings/journal "
@@ -657,14 +679,15 @@ def build_parser() -> argparse.ArgumentParser:
                       help="required with drive/background mode")
     talk.add_argument("--provider", "--model", dest="provider",
                       help="vendor:model")
-    talk.add_argument("--max-turns", type=int, default=10)
+    talk.add_argument("--max-turns", type=int, default=25)
     talk.add_argument("--profile", choices=["default", "trading"],
                       default="default")
     talk.add_argument("--config", help="path to winfall.toml (trading profile)")
     talk.add_argument("--target", help="background target window title")
     app = sub.add_parser(
-        "app", help="tray app: floating orb + Settings window "
-                    "(background default; drive toggle off by default)")
+        "app", help="the Winfall app: floating orb, hold Ctrl+Space and "
+                    "talk (first run opens Settings for your API key; "
+                    "drive toggle off by default)")
     app.add_argument("--settings", help="path to settings.toml")
     live = sub.add_parser(
         "live", help="live mode (preview): realtime voice + screen "
